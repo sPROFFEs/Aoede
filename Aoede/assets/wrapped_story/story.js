@@ -808,11 +808,17 @@
     const preview = state.preview;
     if (!preview || preview.finished || state.paused || state.closed || preview.audio.readyState < 3) return;
     const { audio, token, durationMs, fallbackDuration } = preview;
+    const timer = state.timers.get('preview');
+    if (!timer) return;
     if (!preview.positioned) {
+      const remaining = timer.remaining - (window.performance.now() - timer.startedAt);
+      if (remaining <= 0) return;
       const duration = Number(audio.duration || fallbackDuration || 0);
-      if (Number.isFinite(duration) && duration > 18) {
-        const maxStart = Math.max(0, duration - durationMs / 1000 - 2);
-        audio.currentTime = Math.min(duration - 1, Math.floor(maxStart * 0.4) + preview.offset / 1000);
+      if (Number.isFinite(duration) && duration > 0) {
+        const maxStart = duration > 18 ? Math.max(0, duration - (durationMs + preview.offset) / 1000 - 2) : 0;
+        const position = Math.floor(maxStart * 0.4) + (preview.offset + durationMs - remaining) / 1000;
+        if (position >= duration) return;
+        audio.currentTime = position;
       }
       preview.positioned = true;
     }
@@ -820,24 +826,13 @@
       .play()
       .then(() => {
         if (state.activePreviewToken !== token || state.closed) return;
-        if (state.paused) {
+        if (state.paused || preview.finished) {
           audio.pause();
           return;
         }
         fadeAudio(state.backgroundAudio, BACKGROUND_VOLUME_DUCK, 450);
         startPreviewLoudnessNormalization(audio);
         updateWrappedMediaSession();
-        if (!state.timers.has('preview'))
-          setTimer(
-            'preview',
-            () => {
-              preview.finished = true;
-              audio.pause();
-              stopPreviewLoudnessNormalization();
-              fadeAudio(state.backgroundAudio, BACKGROUND_VOLUME_NORMAL, 450);
-            },
-            durationMs
-          );
       })
       .catch(showSoundPrompt);
   }
@@ -866,6 +861,18 @@
       finished: false,
       onReady: resumePreview
     };
+    const preview = state.preview;
+    setTimer(
+      'preview',
+      () => {
+        preview.finished = true;
+        preview.audio.removeEventListener('canplay', preview.onReady);
+        audio.pause();
+        stopPreviewLoudnessNormalization();
+        fadeAudio(state.backgroundAudio, BACKGROUND_VOLUME_NORMAL, 450);
+      },
+      durationMs
+    );
     audio.addEventListener('canplay', resumePreview, { once: true });
     if (audio.readyState >= 3) resumePreview();
     else {
@@ -898,9 +905,9 @@
     const now = document.getElementById('story-repeat-now');
     const rows = [...stage.querySelectorAll('.story-repeat-list li')];
     const slotMs = state.campaign?.previewMs || repeatTrackMs;
-    let index = Math.floor(state.offset / slotMs);
-    let offset = state.offset % slotMs;
-    if (index >= tracks.length) return;
+    const previewsEnded = state.offset >= tracks.length * slotMs;
+    let index = Math.min(tracks.length - 1, Math.floor(state.offset / slotMs));
+    let offset = previewsEnded ? slotMs : state.offset % slotMs;
 
     const showTrack = () => {
       if (state.closed || state.slides[state.index] !== slide) return;

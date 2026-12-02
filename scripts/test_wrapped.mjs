@@ -105,6 +105,20 @@ const plays = current.plays;
 media.setStoryPaused(true); media.setStoryPaused(false); await flush();
 assert.equal(current.plays, plays); // An expired preview must not restart on resume.
 
+const slow = launch();
+slow.playPreviewAudio('/api/stream/3', 1000);
+const buffered = slow.state.currentAudio;
+slow.advance(1250);
+buffered.canplay(); await flush();
+assert.equal(buffered.plays, 0); // A stream that misses its slot stays silent.
+slow.playPreviewAudio('/api/stream/4', 1000);
+const usable = slow.state.currentAudio;
+slow.advance(600);
+usable.canplay(); await flush();
+assert.ok(usable.currentTime > Math.floor((usable.duration - 1 - 2) * 0.4));
+slow.advance(400);
+assert.equal(usable.paused, true); // Loading consumed part of the slot.
+
 const repeat = launch({ ready: 3 });
 const tracks = [1, 2, 3].map(id => ({ db_id: id, title: `Song ${id}`, duration: 180 }));
 repeat.state.slides = [{ repeatTracks: tracks }];

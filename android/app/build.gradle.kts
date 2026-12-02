@@ -17,8 +17,8 @@ android {
         applicationId = "com.aoede.twa"
         minSdk = 21
         targetSdk = 35
-        versionCode = 46
-        versionName = "1.2.16"
+        versionCode = 47
+        versionName = "1.2.17"
     }
 
     buildTypes {

@@ -881,6 +881,14 @@ class NativeWrappedStory(
         }
         val count = minOf(5, songs.size)
         if (count == 0) return
+        if (index == 3 && elapsed >= count * campaign.previewMs) {
+            if (previewSlot >= 0) {
+                previewSlot = -2
+                preview?.stop()
+            }
+            soundtrack?.volume = .12f
+            return
+        }
         val offset = if (index == 3) elapsed % campaign.previewMs else elapsed
         val slot = if (index == 3) (count - 1 - (elapsed / campaign.previewMs).toInt()).coerceAtLeast(0) else 0
         val length = if (index == 3) campaign.previewMs else minOf(interval(), campaign.previewMs)
