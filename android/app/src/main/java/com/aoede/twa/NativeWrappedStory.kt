@@ -1,13 +1,16 @@
 package com.aoede.twa
 
-import android.animation.ValueAnimator
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.graphics.Typeface
+import android.text.TextUtils
+import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.roundToInt
 import android.view.View
 import android.widget.*
 import androidx.media3.common.AudioAttributes
@@ -27,6 +30,7 @@ class NativeWrappedStory(
     private val data: JSONObject,
     private val saved: android.os.Bundle? = null,
 ) : FrameLayout(ui.activity) {
+    private val numberFormat = java.text.NumberFormat.getIntegerInstance()
     private val fg = 0xfff7f2ee.toInt()
     private val muted = 0xadf7f2ee.toInt()
     private val border = 0x2ef7f2ee
@@ -37,20 +41,64 @@ class NativeWrappedStory(
             .filter { it.optInt("stream_count") > 0 }
             .take(5)
     private val scope = ui.api.scope
-    private var index = saved?.getInt("slide")?.coerceIn(0, 9) ?: 0
-    private var elapsed = saved?.getLong("elapsed")?.coerceIn(0, 50000) ?: 0L
+    private val progressStore = context.getSharedPreferences("wrapped_story", android.content.Context.MODE_PRIVATE)
+    private val progressKey = "$scope:${data.optInt("year")}"
+    private val remembered = saved ?: runCatching {
+        JSONObject(progressStore.getString(progressKey, null) ?: return@runCatching null).let { value ->
+            android.os.Bundle().apply {
+                putInt("slide", value.optInt("slide"))
+                putLong("elapsed", value.optLong("elapsed"))
+                putBoolean("paused", value.optBoolean("paused"))
+            }
+        }
+    }.getOrNull()
+    private var index = remembered?.getInt("slide")?.coerceIn(0, 9) ?: 0
+    private var elapsed = remembered?.getLong("elapsed")?.coerceIn(0, 50000) ?: 0L
     private var last = 0L
-    private var userPaused = saved?.getBoolean("paused") ?: false
+    private var userPaused = remembered?.getBoolean("paused") ?: false
+    private var completed = false
     private var foreground = true
     private var focusSuppressed = false
-    private var introActive = false
     private var previewFailureShown = false
     private var closed = false
     private var previewSlot = -1
+    private var previewGain = 1f
+    private var previewGeneration = 0
+    private val gains = mutableMapOf<Long, Float>()
+    private var playCounter: TextView? = null
+    private var displayedPlays = -1
     private var party = data.optJSONObject("_party")
     private var soundtrack: ExoPlayer? = null
     private var preview: ExoPlayer? = null
-    private val scene = StoryScene()
+    private val campaign = WrappedCampaign.load(context, data.optInt("year"))
+    private val scene = WrappedBackdrop(context, campaign)
+    private val reduced = ui.reducedMotion()
+    private val year = data.optInt("year")
+    private val listener = ui.api.username.ifBlank { data.optJSONObject("user")?.optString("username").orEmpty() }
+    private val minutes = data.optDouble("minutes_listened", 0.0).takeIf { it.isFinite() && it >= 0 } ?: 0.0
+    private val playCount = data.optInt("qualified_event_count", data.optInt("event_count"))
+    private var chapter: LinearLayout? = null
+    private var chapterDirection = 0
+    private var counter: TextView? = null
+    private var lastCount = -1
+    private var mask: View? = null
+    private val maskBounds = android.graphics.Rect()
+    private var maskComplete = false
+    private var race: WrappedArtistRace? = null
+    private val repeatRows = mutableListOf<View>()
+    private var highlighted = -1
+    private var holding = false
+    private var pressX = 0f
+    private var pressY = 0f
+    private var trackingTouch = false
+    private var pressHeld = false
+    private val hold = Runnable {
+        if (trackingTouch) {
+            pressHeld = true
+            holding = true
+            applyPause()
+        }
+    }
     private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val progress = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
     private val stage =
@@ -87,31 +135,44 @@ class NativeWrappedStory(
                     return
                 }
                 val now = SystemClock.uptimeMillis()
-                if (!paused && !introActive && last > 0) elapsed += (now - last).coerceIn(0, 500)
+                if (!paused && last > 0) elapsed += (now - last).coerceIn(0, 100)
                 last = now
                 updateProgress()
-                if (!paused && !introActive && index in listOf(2, 3)) sample()
-                if (!paused && elapsed >= interval() && index < 9) go(1)
-                main.postDelayed(this, 50)
+                if (!paused) {
+                    sample()
+                    animateScene()
+                    if (elapsed >= interval()) {
+                        if (index < 9) go(1)
+                        else pause(true)
+                    }
+                    if (reduced) main.postDelayed(this, 80) else postOnAnimation(this)
+                } else main.postDelayed(this, 100)
             }
         }
 
     private val paused
-        get() = userPaused || !foreground || focusSuppressed
+        get() = userPaused || holding || !foreground || focusSuppressed
 
     private fun dp(value: Int) = ui.dp(value)
+
+    fun applySafeInsets(left: Int, top: Int, right: Int, bottom: Int) {
+        column.setPadding(left, top, right, bottom)
+    }
 
     private fun text(value: String, size: Float, weight: Int = 400, color: Int = fg) =
         TextView(context).apply {
             text = value
-            ui.design.typography(this, size, weight)
+            textSize = size
+            typeface = Typeface.create(if (weight >= 700) "sans-serif-black" else "sans-serif", Typeface.NORMAL)
+            includeFontPadding = false
             setTextColor(color)
             ui.design.lines(this, 1.5f)
         }
 
     init {
         tag = "native-wrapped-story"
-        setBackgroundColor(0xff101018.toInt())
+        setBackgroundColor(0xff211332.toInt())
+        scene.density = (ln(1.0 + minutes) / ln(525601.0)).toFloat().coerceIn(0f, 1f)
         addView(scene, LayoutParams(-1, -1))
         addView(column, LayoutParams(-1, -1))
         val header =
@@ -208,12 +269,7 @@ class NativeWrappedStory(
                                 if (
                                     !ready &&
                                         reason in
-                                            listOf(
-                                                Player
-                                                    .PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS,
-                                                Player
-                                                    .PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
-                                            )
+                                            listOf(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
                                 )
                                     pause(true)
                             }
@@ -221,10 +277,7 @@ class NativeWrappedStory(
                             override fun onPlaybackSuppressionReasonChanged(reason: Int) {
                                 if (closed) return
                                 focusSuppressed = reason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
-                                preview?.playWhenReady =
-                                    !paused && (introActive || index in listOf(2, 3))
-                                scene.running(!paused)
-                                publish()
+                                applyPause()
                             }
                         }
                     )
@@ -271,89 +324,62 @@ class NativeWrappedStory(
                 .toString()
         )
         main.post(clock)
-        scene.running(!paused)
-        if (saved == null && !ui.reducedMotion()) intro() else publish()
-    }
-
-    private fun intro() {
-        introActive = true
-        soundtrack?.volume = 0f
-        preview?.apply {
-            volume = .54f
-            setMediaItem(
-                MediaItem.fromUri("asset:///web/assets/wrapped_story/audio/light-transition.mp3")
-            )
-            prepare()
-            playWhenReady = !paused
-        }
-        val intro =
-            LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setBackgroundColor(0xff101018.toInt())
-            }
-        addView(intro, LayoutParams(-1, -1))
-        val eyebrow =
-            text("YOUR YEAR IN MUSIC", 13f, color = muted).apply {
-                letterSpacing = .16f
-                gravity = Gravity.CENTER
-            }
-        intro.addView(eyebrow)
-        val letters =
-            LinearLayout(context).apply {
-                gravity = Gravity.CENTER
-                clipChildren = false
-            }
-        intro.addView(
-            letters,
-            LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(16), 0, dp(16)) },
-        )
-        for ((i, letter) in "Aoede".withIndex()) {
-            val glyph =
-                text(letter.toString(), 72f, 900, if (i % 2 == 1) 0xffb9ef78.toInt() else fg)
-                    .apply { letterSpacing = -.075f }
-            letters.addView(glyph)
-            glyph.translationY = dp(100).toFloat()
-            glyph.alpha = 0f
-            glyph
-                .animate()
-                .translationY(0f)
-                .alpha(1f)
-                .setStartDelay(100L + i * 85)
-                .setDuration(850)
-                .setInterpolator(android.view.animation.DecelerateInterpolator(3f))
-                .start()
-        }
-        intro.addView(
-            text("WRAPPED   ${data.optInt("year")}", 15f).apply {
-                letterSpacing = .22f
-                gravity = Gravity.CENTER
-            }
-        )
-        fun finish() {
-            if (intro.parent === this) {
-                removeView(intro)
-                introActive = false
-                preview?.stop()
-                preview?.volume = .27f
-                soundtrack?.volume = .12f
-                elapsed = 0
-                last = 0
-                publish()
-            }
-        }
-        intro.setOnClickListener { finish() }
-        main.postDelayed(
-            {
-                if (!closed)
-                    intro.animate().alpha(0f).setDuration(300).withEndAction { finish() }.start()
-            },
-            2200,
-        )
+        applyPause()
     }
 
     private fun interval() =
-        if (index == 3) maxOf(10000L, minOf(5, songs.size) * 10000L) else 10000L
+        if (index == 3) maxOf(campaign.scenes[index].duration, minOf(5, songs.size) * campaign.previewMs)
+        else campaign.scenes[index].duration
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                pressX = event.x
+                pressY = event.y
+                pressHeld = false
+                trackingTouch = event.y in column.y + stage.top..column.y + stage.bottom
+                if (trackingTouch && !touchesControl(stage, event.rawX, event.rawY))
+                    main.postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong())
+                else trackingTouch = false
+            }
+            MotionEvent.ACTION_MOVE -> if (abs(event.y - pressY) > dp(12) || abs(event.x - pressX) > dp(12)) {
+                main.removeCallbacks(hold)
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
+                main.removeCallbacks(hold)
+                val dx = event.x - pressX
+                val dy = event.y - pressY
+                val navigate = event.actionMasked == MotionEvent.ACTION_UP && trackingTouch && !pressHeld &&
+                    abs(dy) < dp(24) && (abs(dx) > dp(52) || pressX < width * .16f || pressX > width * .84f)
+                trackingTouch = false
+                if (holding) {
+                    holding = false
+                    applyPause()
+                }
+                if (navigate) {
+                    val cancel = MotionEvent.obtain(event)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                    go(if (abs(dx) > dp(52)) if (dx < 0) 1 else -1 else if (pressX < width / 2f) -1 else 1)
+                    return true
+                }
+            }
+        }
+        super.dispatchTouchEvent(event)
+        return true
+    }
+
+    private fun touchesControl(view: View, x: Float, y: Float): Boolean {
+        if (!view.getGlobalVisibleRect(touchBounds) || !touchBounds.contains(x.toInt(), y.toInt())) return false
+        if (view.isClickable || view is Button) return true
+        if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+            if (touchesControl(view.getChildAt(i), x, y)) return true
+        }
+        return false
+    }
+
+    private val touchBounds = android.graphics.Rect()
 
     private fun go(direction: Int) {
         if (index == 9 && direction > 0) {
@@ -366,6 +392,7 @@ class NativeWrappedStory(
         elapsed = 0
         last = 0
         previewSlot = -1
+        previewGeneration++
         preview?.stop()
         soundtrack?.volume = .12f
         render(direction)
@@ -373,14 +400,28 @@ class NativeWrappedStory(
     }
 
     private fun summary() {
+        completed = true
         ui.hidePlayer()
-        ui.tools.wrapped()
+        NativeWrapped(ui).open(year)
     }
 
     private fun render(direction: Int) {
-        scene.slide = index
+        val palette = campaign.scenes[index]
+        scene.index = index
+        scene.invalidate()
+        setBackgroundColor(palette.surface)
+        repeatRows.clear()
+        highlighted = -1
+        counter = null
+        lastCount = -1
+        displayedPlays = -1
+        playCounter = null
+        mask = null
+        maskComplete = false
+        race = null
+        chapterDirection = direction
+        val short = resources.configuration.screenHeightDp <= 740
         stage.removeAllViews()
-        val short = resources.configuration.screenHeightDp <= 760
         val padding =
             if (short) 22
             else (resources.configuration.screenWidthDp * .07f).toInt().coerceIn(24, 38)
@@ -388,23 +429,13 @@ class NativeWrappedStory(
         val card =
             LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = if (short) Gravity.TOP else Gravity.CENTER_VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(padding), dp(padding), dp(padding), dp(padding))
-                background =
-                    if (ui.reduced()) ui.design.shape(0xbb000000.toInt(), 20)
-                    else
-                        NativeBackdrop(
-                            scene,
-                            this,
-                            0x75000000,
-                            dp(20).toFloat(),
-                            border,
-                            blurDp = 12f,
-                            saturation = 1.2f,
-                        )
-                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                clipChildren = false
+                clipToPadding = false
             }
         stage.addView(card, FrameLayout.LayoutParams(-1, -2))
+        chapter = card
         fun add(
             value: String,
             size: Float,
@@ -435,15 +466,19 @@ class NativeWrappedStory(
                 data.optJSONObject("artist_clip")?.optString("title") ?: "A message from Aoede",
                 "Summary",
             )
-        add(kickers[index].uppercase(), 12.48f, color = muted).letterSpacing = .075f
+        add("${(index + 1).toString().padStart(2, '0')}  /  ${kickers[index].uppercase()}", 11f, 700, palette.accent)
+            .letterSpacing = .15f
+        card.addView(View(context).apply { setBackgroundColor(palette.ink) }, LinearLayout.LayoutParams(dp(54), dp(3)).apply {
+            topMargin = dp(8)
+        })
         fun title(value: String, feature: Boolean = false) =
             add(
                     value,
-                    if (feature) 26.4f else if (index in 3..9) 44f else 48f,
+                    if (feature) 38f else if (short) 42f else 51f,
                     700,
                     line = if (feature) 1.08f else .98f,
                 )
-                .apply { letterSpacing = -.052f }
+                .apply { letterSpacing = -.045f; accessibilityHeadingCompat(this) }
         fun cover(path: String, size: Int, round: Boolean = false) =
             ImageView(context).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
@@ -454,28 +489,33 @@ class NativeWrappedStory(
                     this,
                     LinearLayout.LayoutParams(dp(size), dp(size)).apply { topMargin = dp(gap) },
                 )
-                ui.artwork(this, path)
+                if (path.isNotBlank()) ui.artwork(this, path, loaded = { bitmap ->
+                    if (index == 2 && mask === this) {
+                        val sample = bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
+                        setBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(palette.ink, sample, .45f))
+                    }
+                })
             }
         when (index) {
             0 -> {
-                cover("/user/avatar/${NativeApi.encode(ui.api.username)}", 68, true)
-                title(ui.api.username.ifBlank { "Your year" })
-                add(
-                    "A fast pass through what actually played, repeated and survived the year.",
-                    15.68f,
-                    color = muted,
-                )
+                val logo = ImageView(context).apply {
+                    setImageResource(R.mipmap.ic_launcher)
+                    contentDescription = "Aoede"
+                }
+                card.addView(logo, LinearLayout.LayoutParams(dp(63), dp(63)).apply { topMargin = dp(16) })
+                add(year.toString(), if (short) 99f else 125f, 800, palette.accent, .85f)
+                    .letterSpacing = -.085f
+                add(campaign.name, 14f, 700, palette.accent).letterSpacing = .08f
+                val portrait = cover("/user/avatar/${NativeApi.encode(listener)}", 54, true)
+                portrait.rotation = -8f
+                title(listener.ifBlank { "Your year" })
             }
             1 -> {
-                val duration = NativeWrapped.duration(data.optDouble("minutes_listened", 0.0))
-                val split = duration.lastIndexOf(' ')
-                add(duration.substring(0, split), 88f, 800, line = .85f).letterSpacing = -.09f
-                add(duration.substring(split + 1), 32f, color = muted)
-                add(
-                    "${data.optInt("qualified_event_count", data.optInt("event_count"))} tracked listens across your library.",
-                    15.68f,
-                    color = muted,
-                )
+                counter = add("", if (short) 86f else 108f, 800, palette.accent, .88f)
+                    .apply { letterSpacing = -.09f; contentDescription = NativeWrapped.duration(minutes) }
+                add("MINUTES LISTENED", 22f, 800, palette.accent)
+                add("${java.text.NumberFormat.getIntegerInstance().format(playCount.toLong())} tracked listens", 17f, 700)
+                if (minutes > 0) add("Equivalent to ${NativeWrapped.duration(minutes)} spent with music.", 15f, color = muted)
             }
             2 -> {
                 val track = songs.firstOrNull()
@@ -487,17 +527,23 @@ class NativeWrappedStory(
                         color = muted,
                     )
                 } else {
-                    cover(ui.artworkPath(track), 92)
+                    val size = (resources.configuration.screenWidthDp * .61f).toInt().coerceIn(126, if (short) 185 else 255)
+                    mask = cover(ui.artworkPath(track), size).apply {
+                        rotation = -6f
+                        elevation = dp(9).toFloat()
+                    }
                     title(track.optString("title"), true)
                     add(
-                        "${track.optString("artist")} - ${track.optInt("stream_count")} plays",
+                        track.optString("artist"),
                         15.68f,
                         color = muted,
                     )
+                    playCounter = add("", 33f, 800, palette.accent)
                 }
             }
             3 -> {
-                title("The repeat list")
+                title("On repeat")
+                if (songs.isEmpty()) add("No top songs yet.", 16f, color = muted)
                 for ((i, track) in songs.take(5).withIndex()) entry(
                     card,
                     "#${i+1}",
@@ -505,10 +551,26 @@ class NativeWrappedStory(
                     "${track.optString("artist")} · ${track.optInt("stream_count")} plays",
                     ui.artworkPath(track),
                     i,
-                )
+                ).let(repeatRows::add)
+                if (songs.isNotEmpty()) {
+                    val save = ui.button("Save Top Songs", card) {}
+                    save.setOnClickListener { NativeWrapped(ui).save(data, save) }
+                }
             }
             4 -> {
                 title(artists.firstOrNull()?.optString("artist") ?: "No top artists yet")
+                if (artists.isNotEmpty()) {
+                    val collage = LinearLayout(context).apply { clipChildren = false }
+                    card.addView(collage, LinearLayout.LayoutParams(-1, dp(if (short) 82 else 113)).apply { topMargin = dp(12) })
+                    for ((i, artist) in artists.withIndex()) collage.addView(
+                        ImageView(context).apply {
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            setBackgroundColor(palette.ink)
+                            rotation = (i - 2) * 7f
+                            if (artist.optString("artist_image").isNotBlank()) ui.artwork(this, artist.optString("artist_image"))
+                            else setImageDrawable(NativeIcon("user", fg))
+                        }, LinearLayout.LayoutParams(0, -1, if (i == 0) 1.65f else 1f).apply { marginEnd = dp(3) })
+                }
                 for ((i, artist) in artists.withIndex()) entry(
                     card,
                     "#${i+1}",
@@ -519,22 +581,9 @@ class NativeWrappedStory(
                 )
             }
             5 -> {
-                title("Who led each month")
-                val months = java.text.DateFormatSymbols(java.util.Locale.ENGLISH).shortMonths
-                for ((i, month) in
-                    NativeTrack.items(data.optJSONArray("top_artist_sprint"))
-                        .filter { (it.optJSONArray("artists")?.length() ?: 0) > 0 }
-                        .withIndex()) {
-                    val leader = month.getJSONArray("artists").getJSONObject(0)
-                    entry(
-                        card,
-                        months.getOrNull(month.optInt("month", 1) - 1).orEmpty(),
-                        leader.optString("artist"),
-                        "${leader.optInt("stream_count")} plays",
-                        leader.optString("artist_image"),
-                        i,
-                    )
-                }
+                title("Artist race")
+                race = WrappedArtistRace(ui, palette, data.optJSONArray("top_artist_sprint"), artists.firstOrNull())
+                    .also { card.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(gap) }) }
             }
             6,
             7 -> {
@@ -555,6 +604,34 @@ class NativeWrappedStory(
                         15.68f,
                         color = muted,
                     )
+                if (rows.isNotEmpty()) {
+                    val podium = LinearLayout(context).apply { gravity = Gravity.BOTTOM; clipChildren = false }
+                    card.addView(podium, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+                    for (rank in listOf(1, 0, 2)) {
+                        val row = rows.getOrNull(rank) ?: continue
+                        val step = LinearLayout(context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            gravity = Gravity.CENTER
+                            setPadding(dp(3), dp(6), dp(3), dp(6))
+                            setBackgroundColor(if (rank == 0) palette.accent else androidx.core.graphics.ColorUtils.setAlphaComponent(palette.ink, 95))
+                        }
+                        podium.addView(step, LinearLayout.LayoutParams(0, dp(if (rank == 0) 98 else 76), 1f).apply { marginEnd = dp(4) })
+                        val name = row.optString("username")
+                        val picture = ImageView(context).apply {
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            background = ui.design.shape(palette.ink, 999)
+                            clipToOutline = true
+                        }
+                        val size = dp(if (rank == 0) 43 else 30)
+                        step.addView(picture, LinearLayout.LayoutParams(size, size))
+                        ui.artwork(picture, "/user/avatar/${NativeApi.encode(name)}", targetDp = if (rank == 0) 43 else 30)
+                        step.addView(text("${rank + 1}  $name", if (rank == 0) 14f else 11f, 800,
+                            if (rank == 0) palette.surface else fg).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                    }
+                }
                 for ((i, row) in rows.withIndex()) entry(
                     card,
                     "#${i+1}",
@@ -569,42 +646,42 @@ class NativeWrappedStory(
             8 -> {
                 title("For the record")
                 add(
-                    data.optJSONObject("artist_clip")?.optString("message").orEmpty(),
-                    15.68f,
-                    color = muted,
+                    data.optJSONObject("artist_clip")?.optString("message").orEmpty()
+                        .ifBlank { "Thank you for listening with Aoede." },
+                    if (short) 25f else 33f,
+                    700,
+                    color = fg,
+                    line = 1.2f,
                 )
             }
             9 -> {
-                title("Your wrapped at a glance")
-                add(
-                    "Save your top songs playlist, then open the full summary.",
-                    15.68f,
-                    color = muted,
-                )
-                for ((caption, value) in
-                    listOf(
-                        "Listened" to
-                            NativeWrapped.duration(data.optDouble("minutes_listened", 0.0)),
-                        "Tracked listens" to
-                            data
-                                .optInt("qualified_event_count", data.optInt("event_count"))
-                                .toString(),
-                        "Top artist" to (artists.firstOrNull()?.optString("artist") ?: "No data"),
-                        "Top song" to (songs.firstOrNull()?.optString("title") ?: "No data"),
-                        "Top Songs playlist" to "${songs.size} tracks",
-                    )) {
-                    val stat =
-                        LinearLayout(context).apply {
-                            orientation = LinearLayout.VERTICAL
-                            setPadding(dp(12), dp(12), dp(12), dp(12))
-                            background = ui.design.shape(0x0dffffff, 12)
+                title("$listener / $year")
+                add("${NativeWrapped.duration(minutes)} listened   ·   $playCount tracked listens", 17f, 700, palette.accent)
+                val columns = LinearLayout(context)
+                card.addView(columns, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(gap) })
+                for ((label, values) in listOf("TOP ARTISTS" to artists.map { it.optString("artist") },
+                    "TOP SONGS" to songs.take(5).map { it.optString("title") })) {
+                    val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, dp(8), 0) }
+                    columns.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+                    col.addView(text(label, 11f, 800, palette.accent))
+                    if (values.isEmpty()) col.addView(text("No data", 15f))
+                    values.forEachIndexed { i, value -> col.addView(text("${i + 1}  $value", 15f, 700).apply {
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, dp(7), 0, 0)
+                    }) }
+                }
+                val poster = WrappedPoster(ui, palette, year, listener, NativeWrapped.duration(minutes), playCount, artists, songs)
+                for ((label, square) in listOf("Share portrait PNG" to false, "Share square PNG" to true)) {
+                    val action = ui.button(label, card) {}
+                    action.setOnClickListener {
+                        action.isEnabled = false
+                        pause(true)
+                        poster.share(square, { !closed && scope == ui.api.scope }) { ok ->
+                            action.isEnabled = true
+                            if (!ok) ui.toast("Could not share the Wrapped image.")
                         }
-                    card.addView(
-                        stat,
-                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) },
-                    )
-                    stat.addView(text(caption, 13.6f, color = muted))
-                    stat.addView(text(value, 16f, 700))
+                    }
                 }
                 val save = ui.button("Save Top Songs", card) {}
                 save.background = ui.design.touch(fg, 10, true)
@@ -620,11 +697,11 @@ class NativeWrappedStory(
         progress.removeAllViews()
         repeat(10) { i ->
             val segment =
-                FrameLayout(context).apply { background = ui.design.shape(0x38ffffff, 999) }
+                FrameLayout(context).apply { background = ui.design.shape(0x55ffffff, 0) }
             segment.addView(
                 View(context).apply {
                     tag = "fill"
-                    setBackgroundColor(fg)
+                    setBackgroundColor(palette.accent)
                     pivotX = 0f
                     scaleX = if (i < index) 1f else 0f
                 },
@@ -636,32 +713,83 @@ class NativeWrappedStory(
             )
         }
         stage.scrollTo(0, 0)
-        if (!ui.reducedMotion()) {
-            card.alpha = 0f
-            card.translationX = dp(28) * direction.toFloat()
-            card.scaleX = .985f
-            card.scaleY = .985f
-            card
-                .animate()
-                .alpha(1f)
-                .translationX(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(500)
-                .setInterpolator(android.view.animation.DecelerateInterpolator(2f))
-                .start()
-            for (i in 0 until card.childCount) card.getChildAt(i).apply {
-                alpha = 0f
-                translationY = dp(10).toFloat()
-                animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .setStartDelay((200L + i * 85).coerceAtMost(700))
-                    .setDuration(380)
-                    .start()
-            }
+        animateScene()
+        preloadNext()
+    }
+
+    private fun preloadNext() {
+        val chapter = index
+        val paths = when (chapter) {
+            1 -> songs.take(1).map(ui::artworkPath)
+            2 -> songs.take(5).map(ui::artworkPath)
+            3 -> artists.map { it.optString("artist_image") }
+            4 -> NativeTrack.items(data.optJSONArray("top_artist_sprint")).firstOrNull()
+                ?.let { NativeTrack.items(it.optJSONArray("artists")) }.orEmpty().take(5)
+                .map { it.optString("artist_image") }
+            else -> emptyList()
+        }
+        paths.filter { it.isNotBlank() }.distinct().forEach { path ->
+            ui.api.artwork.load(path, if (chapter == 1) 512 else 128, { !closed && scope == ui.api.scope && index == chapter }) {}
         }
     }
+
+    private fun accessibilityHeadingCompat(view: View) {
+        androidx.core.view.ViewCompat.setAccessibilityHeading(view, true)
+    }
+
+    private fun animateScene() {
+        val time = if (reduced) 1.6f else elapsed / 1000f
+        scene.phase = time
+        if (!reduced || elapsed == 0L) scene.invalidate()
+        val entry = WrappedCampaign.ease(time / .65f)
+        chapter?.let { card ->
+            card.alpha = entry
+            card.translationX = (1f - entry) * dp(21) * chapterDirection
+            for (i in 0 until card.childCount) {
+                val child = card.getChildAt(i)
+                val order = if (index == 3) (card.childCount - 1 - i).coerceAtMost(5) else i
+                val reveal = WrappedCampaign.ease((time - (order * .095f).coerceAtMost(.62f)) / .66f)
+                child.alpha = reveal
+                child.translationY = (1f - reveal) * dp(if (index == 8) 22 else 13)
+            }
+        }
+        mask?.takeUnless { maskComplete }?.let { cover ->
+            val reveal = WrappedCampaign.ease((time - .2f) / .95f)
+            if (cover.width > 0 && cover.height > 0) {
+                val width = (cover.width * reveal).toInt()
+                maskBounds.set(0, 0, width, cover.height)
+                cover.clipBounds = if (reveal >= 1f) null else maskBounds
+                maskComplete = reveal >= 1f
+            }
+            cover.rotation = -6f - (1 - reveal) * 20f
+            cover.rotationY = (1 - reveal) * -36f
+        }
+        counter?.let { view ->
+            val count = (minutes * if (reduced) 1f else WrappedCampaign.ease(time / 1.9f)).roundToInt()
+            if (count != lastCount) {
+                lastCount = count
+                view.text = numberFormat.format(count.toLong())
+            }
+        }
+        playCounter?.let {
+            val count = ((songs.firstOrNull()?.optInt("stream_count") ?: 0)
+                * if (reduced) 1f else WrappedCampaign.ease((time - .2f) / 1.3f)).roundToInt()
+            if (count != displayedPlays) {
+                displayedPlays = count
+                it.text = "${numberFormat.format(count.toLong())} plays"
+            }
+        }
+        if (index == 3 && repeatRows.isNotEmpty()) {
+            val slot = (repeatRows.lastIndex - (elapsed / campaign.previewMs).toInt()).coerceAtLeast(0)
+            if (slot != highlighted) {
+                repeatRows.getOrNull(highlighted)?.setBackgroundColor(0)
+                repeatRows[slot].setBackgroundColor(0x42cfaeff)
+                highlighted = slot
+            }
+        }
+        race?.tick(elapsed, interval(), reduced)
+    }
+
 
     private fun entry(
         parent: LinearLayout,
@@ -671,15 +799,15 @@ class NativeWrappedStory(
         artwork: String,
         order: Int,
         avatar: Boolean = false,
-    ) {
+    ): View {
         val row =
             LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(10), 0, dp(10))
+                setPadding(0, dp(5), 0, dp(5))
             }
         parent.addView(
             row,
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(if (order == 0) 14 else 10) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(if (order == 0) 12 else 3) },
         )
         row.addView(text(rank, 14f, color = muted), LinearLayout.LayoutParams(dp(32), -2))
         val image =
@@ -694,12 +822,16 @@ class NativeWrappedStory(
         else image.setImageDrawable(NativeIcon("user", fg))
         val copy = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-        copy.addView(text(title, 16f, 700))
+        copy.addView(text(title, 17f, 700).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
         copy.addView(text(detail, 13f, color = muted))
         parent.addView(
             View(context).apply { setBackgroundColor(border) },
             LinearLayout.LayoutParams(-1, dp(1)),
         )
+        return row
     }
 
     private fun updateProgress() {
@@ -709,10 +841,77 @@ class NativeWrappedStory(
     }
 
     private fun sample() {
-        val slot = if (index == 3) (elapsed / 10000).toInt().coerceAtMost(4) else 0
+        if (index == 0) {
+            if (previewSlot == -1 && elapsed < campaign.introMs && !reduced) {
+                previewSlot = 0
+                preview?.apply {
+                    volume = .32f
+                    setMediaItem(MediaItem.fromUri("asset:///web/assets/wrapped_story/audio/light-transition.mp3"), elapsed)
+                    prepare()
+                    playWhenReady = !paused
+                }
+            }
+            if (elapsed >= campaign.introMs && previewSlot == 0) {
+                previewSlot = 1
+                preview?.stop()
+            }
+            val t = (elapsed.toFloat() / campaign.introMs).coerceIn(0f, 1f)
+            soundtrack?.volume = .12f * t
+            preview?.volume = .32f * (1f - t)
+            return
+        }
+        if (index != 2 && index != 3) {
+            if (previewSlot == -1 && elapsed < 130 && !reduced) {
+                previewSlot = 0
+                preview?.apply {
+                    volume = .17f
+                    setMediaItem(MediaItem.fromUri("asset:///web/assets/wrapped_story/audio/light-transition.mp3"), 0L)
+                    prepare()
+                    playWhenReady = !paused
+                }
+            }
+            if (previewSlot == 0) {
+                preview?.volume = .17f * (1f - elapsed / 540f).coerceIn(0f, 1f)
+                if (elapsed >= 540L) {
+                    previewSlot = -2
+                    preview?.stop()
+                }
+            }
+            return
+        }
+        val count = minOf(5, songs.size)
+        if (count == 0) return
+        val offset = if (index == 3) elapsed % campaign.previewMs else elapsed
+        val slot = if (index == 3) (count - 1 - (elapsed / campaign.previewMs).toInt()).coerceAtLeast(0) else 0
+        val length = if (index == 3) campaign.previewMs else minOf(interval(), campaign.previewMs)
+        val envelope = minOf(offset.toFloat() / campaign.attackMs, (length - offset).toFloat() / campaign.releaseMs)
+            .coerceIn(0f, 1f)
+        val ready = preview?.playbackState == Player.STATE_READY
+        soundtrack?.volume = .12f - if (ready) .075f * envelope else 0f
+        preview?.volume = (.28f * envelope * previewGain).coerceIn(0f, .52f)
+        if (index == 2 && elapsed >= length) {
+            if (previewSlot == 0) {
+                previewSlot = -2
+                preview?.stop()
+            }
+            return
+        }
         if (slot == previewSlot) return
         previewSlot = slot
+        val origin = ui.api.origin ?: return
         val track = songs.getOrNull(slot) ?: return
+        val id = NativeTrack.localId(track)
+        previewGain = gains[id] ?: 1f
+        val generation = ++previewGeneration
+        if (id !in gains) {
+            ui.api.execute({ ui.api.request("/api/track/$id/gain") }) { result, error ->
+                if (!closed && scope == ui.api.scope && error == null && result is JSONObject) {
+                    val gain = NativeAudioProcessor.replayGain(result.optDouble("gain_db", 0.0), result.optDouble("peak", 1.0))
+                    gains[id] = gain
+                    if (generation == previewGeneration) previewGain = gain
+                }
+            }
+        }
         preview?.apply {
             val duration = track.optDouble("duration", 0.0)
             val start =
@@ -721,14 +920,13 @@ class NativeWrappedStory(
                 else 0L
             setMediaItem(
                 MediaItem.fromUri(
-                    ui.api.origin!!.rule + "/api/stream/${NativeTrack.localId(track)}"
+                    origin.rule + "/api/stream/${NativeTrack.localId(track)}"
                 ),
-                start,
+                start + offset,
             )
             prepare()
             playWhenReady = !paused
         }
-        soundtrack?.volume = .045f
     }
 
     private fun pause(value: Boolean) {
@@ -750,9 +948,8 @@ class NativeWrappedStory(
 
     private fun applyPause() {
         last = 0
-        soundtrack?.playWhenReady = !userPaused && foreground
-        preview?.playWhenReady = !paused && (introActive || index in listOf(2, 3))
-        scene.running(!paused)
+        soundtrack?.playWhenReady = !userPaused && !holding && foreground
+        preview?.playWhenReady = !paused && previewSlot >= 0
         toggle.text = if (paused) "play" else "pause"
         toggle.contentDescription = if (paused) "Resume story" else "Pause story"
         publish()
@@ -772,89 +969,17 @@ class NativeWrappedStory(
     }
 
     override fun onDetachedFromWindow() {
+        if (scope == ui.api.scope) progressStore.edit().apply {
+            if (completed) remove(progressKey)
+            else if (elapsed > 0 || index > 0) putString(progressKey, JSONObject().put("slide", index)
+                .put("elapsed", elapsed.coerceAtMost(interval() - 150)).put("paused", userPaused).toString())
+        }.apply()
         closed = true
+        removeCallbacks(clock)
         main.removeCallbacksAndMessages(null)
         releaseAudio()
-        scene.running(false)
         ui.player.endPresentation(transport)
         super.onDetachedFromWindow()
     }
 
-    private inner class StoryScene : View(context) {
-        var slide = 0
-            set(value) {
-                field = value
-                invalidate()
-            }
-
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var phase = 0f
-        private val animator =
-            ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 18000
-                repeatMode = ValueAnimator.REVERSE
-                repeatCount = ValueAnimator.INFINITE
-                addUpdateListener {
-                    phase = it.animatedValue as Float
-                    invalidate()
-                }
-            }
-
-        fun running(value: Boolean) {
-            if (value && !ui.reducedMotion()) {
-                if (!animator.isStarted) animator.start() else animator.resume()
-            } else if (animator.isStarted) animator.pause()
-        }
-
-        override fun onDetachedFromWindow() {
-            animator.cancel()
-            super.onDetachedFromWindow()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val palette =
-                arrayOf(
-                    0xffff9369.toInt() to 0xffb994ff.toInt(),
-                    0xffb9ef78.toInt() to 0xff76ccba.toInt(),
-                    0xfffaba77.toInt() to 0xffff7e98.toInt(),
-                    0xffd1b2ff.toInt() to 0xff8c9aff.toInt(),
-                    0xfff4ed83.toInt() to 0xffff9d85.toInt(),
-                )[slide % 5]
-            val w = width.toFloat()
-            val h = height.toFloat()
-            canvas.drawColor(0xff101018.toInt())
-            paint.style = Paint.Style.STROKE
-            paint.color = palette.first
-            paint.alpha = 204
-            paint.strokeWidth = maxOf(dp(65).toFloat(), w * .12f)
-            val diameter = maxOf(w * .65f, dp(550).toFloat()) * (1 - .14f * phase)
-            canvas.drawCircle(
-                w * 1.22f - diameter / 2 - w * .08f * phase,
-                -h * .35f + diameter / 2 + h * .14f * phase,
-                diameter / 2,
-                paint,
-            )
-            paint.style = Paint.Style.FILL
-            paint.color = palette.second
-            paint.alpha = 209
-            canvas.save()
-            canvas.rotate(-24f + slide * 27, w / 2, h)
-            canvas.drawOval(
-                RectF(-w * .2f, h * .9f, w * 1.2f, h * .9f + maxOf(dp(120).toFloat(), h * .28f)),
-                paint,
-            )
-            canvas.restore()
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = dp(1).toFloat()
-            paint.alpha = 255
-            val disc =
-                (w * .32f).coerceIn(dp(180).toFloat(), dp(440).toFloat()) * (1 + .15f * phase)
-            canvas.drawCircle(
-                -w * .12f + disc / 2 + w * .18f * phase,
-                h * .22f + disc / 2 + h * .22f * phase,
-                disc / 2,
-                paint,
-            )
-        }
-    }
 }

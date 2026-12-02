@@ -12,6 +12,13 @@
     timers: new Map(),
     bgFadeTimer: null,
     intervalMs: 10000,
+    campaign: null,
+    draw: null,
+    frame: 0,
+    frameTime: 0,
+    offset: 0,
+    density: 0,
+    shareInfo: null,
     currentAudio: null,
     preloadedAudios: new Map(),
     preview: null,
@@ -99,11 +106,6 @@
     return durationUnit(Number(years.toFixed(years >= 10 ? 0 : 1)), 'year', 'years');
   }
 
-  function titleCase(value) {
-    const text = String(value || '');
-    return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
-  }
-
   function validMinutes(value) {
     const parsed = Number(value || 0);
     return Number.isFinite(parsed) && parsed > 0 && parsed <= maxReasonableMinutes;
@@ -131,12 +133,12 @@
   }
 
   function trackCover(track) {
-    const id = track?.db_id || track?.id;
+    const id = Number(track?.db_id || track?.id);
     return id ? `/api/cover/${encodeURIComponent(id)}` : '/static/img/default_cover.png';
   }
 
   function trackStream(track) {
-    const id = track?.db_id || track?.id;
+    const id = Number(track?.db_id || track?.id);
     return id ? `/api/stream/${encodeURIComponent(id)}` : '';
   }
 
@@ -153,15 +155,6 @@
       return `<img class="story-artist-mark" src="${esc(safeImage)}" alt="${esc(artistName || 'Artist')}">`;
     }
     return `<span class="story-artist-mark">${esc(initials(artistName))}</span>`;
-  }
-
-  function repeatIcon() {
-    return `<svg class="story-title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="m17 2 4 4-4 4"></path>
-      <path d="M3 11V9a3 3 0 0 1 3-3h15"></path>
-      <path d="m7 22-4-4 4-4"></path>
-      <path d="M21 13v2a3 3 0 0 1-3 3H3"></path>
-    </svg>`;
   }
 
   function icon(name) {
@@ -401,30 +394,110 @@
           intro.classList.add('is-leaving');
           setTimer('intro-exit', finish, 300);
         },
-        2100
+        (state.campaign?.introMs || 2400) - 300
       );
     });
   }
 
+  const graphics = window.AoedeWrappedGraphics;
+
   function createBackdrop() {
-    bg.innerHTML =
-      '<i class="story-shape story-ring"></i><i class="story-shape story-ribbon"></i><i class="story-shape story-disc"></i>';
+    state.draw = graphics?.mountBackdrop(bg);
     root.classList.toggle('is-reduced-motion', reducedMotion());
   }
 
   function setSlideTheme() {
-    const palettes = [
-      ['#ff9369', '#b994ff'],
-      ['#b9ef78', '#76ccba'],
-      ['#faba77', '#ff7e98'],
-      ['#d1b2ff', '#8c9aff'],
-      ['#f4ed83', '#ff9d85']
-    ];
-    const [a, b] = palettes[state.index % palettes.length];
     root.dataset.slide = String(state.index);
-    bg.style.setProperty('--story-panel-a', a);
-    bg.style.setProperty('--story-panel-b', b);
-    bg.style.setProperty('--story-turn', `${state.index * 27}deg`);
+    const palette = state.campaign?.scenes[state.index];
+    if (!palette) return;
+    root.style.setProperty('--surface', palette.surface);
+    root.style.setProperty('--accent', palette.accent);
+    root.style.setProperty('--ink', palette.ink);
+    state.draw?.(palette, 0, state.density);
+  }
+
+  function elapsedOnSlide() {
+    const timer = state.timers.get('slide');
+    if (!timer) return state.frameTime;
+    const remaining = timer.remaining - (state.paused ? 0 : window.performance.now() - timer.startedAt);
+    return Math.max(0, Math.min(slideDuration(), slideDuration() - remaining));
+  }
+
+  function animateScene(article, slide) {
+    if (!window.requestAnimationFrame || !graphics) return;
+    const palette = state.campaign?.scenes[state.index];
+    const fill = progress.querySelector('.active .story-progress-fill');
+    const counter = article.querySelector('[data-minute-counter]');
+    const topCount = article.querySelector('[data-play-counter]');
+    const motion = reducedMotion();
+    const bars = article.querySelector('.story-race-rows');
+    const markers = article.querySelectorAll('.story-race-months i');
+    const monthLabel = article.querySelector('.story-race-month');
+    const model = slide.race;
+    let month = -1;
+    let previousRanks = new Map();
+    let count = -1;
+    let plays = -1;
+    const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+
+    const tick = () => {
+      if (state.closed || !article.isConnected) return;
+      const elapsed = elapsedOnSlide();
+      state.frameTime = elapsed;
+      if (fill) fill.style.transform = `scaleX(${elapsed / slideDuration(slide)})`;
+      if (palette) state.draw?.(palette, motion ? 0.6 : elapsed / 1000, state.density);
+      if (counter) {
+        const value = Math.round(slide.minutes * (motion ? 1 : graphics.ease(elapsed / 1900)));
+        if (count !== value) {
+          counter.textContent = format.format(value);
+          count = value;
+        }
+      }
+      if (topCount) {
+        const value = Math.round(slide.plays * (motion ? 1 : graphics.ease((elapsed - 300) / 1800)));
+        if (plays !== value) {
+          topCount.textContent = format.format(value);
+          plays = value;
+        }
+      }
+      if (model && bars) {
+        const step = Math.floor(Math.max(12000, slideDuration(slide) - 2600) / 12);
+        const position = Math.min(12, Math.floor(elapsed / step));
+        if (position !== month) {
+          const frame = graphics.raceFrame(model, elapsed, slideDuration(slide));
+          month = frame.index;
+          monthLabel.textContent = frame.label;
+          markers.forEach((marker, index) => marker.classList.toggle('current', index === month));
+          const nextRanks = new Map();
+          bars.innerHTML = frame.rows
+            .map((artist, i) => {
+              const width = frame.finale
+                ? 100
+                : Math.min(100, Math.max(0, ((Number(artist.played_seconds) || 0) * 100) / frame.peak));
+              const last = previousRanks.get(artist.artist);
+              nextRanks.set(artist.artist, { width, index: i });
+              return `<div class="story-race-row" style="--race-width:${width}%;--race-before:${last?.width ?? 0}%;--race-shift:${last ? (last.index - i) * 40 : 14}px;--item-index:${i}"><i></i>
+                <span>${i + 1}</span>${artistBadge(artist.artist, artist.artist_image)}<strong>${esc(artist.artist)}</strong>
+                <em>${number(artist.stream_count)} plays</em></div>`;
+            })
+            .join('');
+          previousRanks = nextRanks;
+        }
+      }
+      const preview = state.preview;
+      const previewTimer = state.timers.get('preview');
+      if (preview && previewTimer && !preview.finished) {
+        const remaining =
+          previewTimer.remaining - (state.paused ? 0 : window.performance.now() - previewTimer.startedAt);
+        const attack = state.campaign?.attackMs || 260;
+        const release = state.campaign?.releaseMs || 420;
+        const gain = Math.max(0, Math.min(1, (preview.durationMs - remaining) / attack, remaining / release));
+        preview.audio.volume = preview.volume * gain;
+      }
+      if (!state.paused) state.frame = window.requestAnimationFrame(tick);
+    };
+    state.continueFrame = tick;
+    tick();
   }
 
   async function fetchJson(url) {
@@ -471,56 +544,67 @@
     </li>`;
   }
 
-  function sprintLeader(sprint) {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return (sprint || [])
-      .filter((month) => month.artists?.length)
-      .slice(-6)
-      .map((month) => ({
-        month: months[(Number(month.month) || 1) - 1] || month.month,
-        artist: month.artists[0].artist,
-        plays: Number(month.artists[0].stream_count || 0),
-        artist_image: month.artists[0].artist_image || ''
-      }));
-  }
-
   function buildSlides(wrapped, party) {
     const topSongs = wrapped.top_songs_playlist?.tracks || [];
     const topArtists = wrapped.top_artists || [];
     const topSong = topSongs[0];
     const topArtist = topArtists[0];
-    const sprint = sprintLeader(wrapped.top_artist_sprint);
+    const sprint = wrapped.top_artist_sprint || [];
     const partyMinutes = party?.most_minutes_listened || [];
     const repeaters = party?.biggest_repeaters || [];
     const listenedMinutes = safeMinutes(wrapped.minutes_listened);
     const personalDuration = listeningDuration(listenedMinutes);
-    const trackedListens = safeStreamCount(wrapped.qualified_event_count || wrapped.event_count);
+    const trackedListens = safeStreamCount(wrapped.qualified_event_count ?? wrapped.event_count);
     const topPlayableSongs = topSongs.filter((track) => hasPlayableTrack(track)).slice(0, 100);
     const repeatPlayable = topPlayableSongs.slice(0, 5);
     const validPartyMinutes = partyMinutes.filter((item) => validMinutes(item.minutes_listened)).slice(0, 5);
     const validRepeaters = repeaters.filter((item) => validCount(item.stream_count)).slice(0, 5);
     const hasTopSong = hasPlayableTrack(topSong) && validCount(topSong?.stream_count);
     const hasTopArtist = topArtist && validCount(topArtist.stream_count);
-    const hasSprint = sprint.length > 0;
+    state.density = Math.min(1, Math.log1p(listenedMinutes) / Math.log(525601));
+    state.shareInfo = {
+      year: wrapped.year,
+      username: state.username,
+      listened: personalDuration.label,
+      plays: number(trackedListens),
+      artists: topArtists.slice(0, 5).map((artist) => artist.artist),
+      songs: topPlayableSongs.slice(0, 5).map((track) => track.title)
+    };
+    const list = (values) =>
+      listItems(values, (value, i) => `<li><span>${i + 1}</span><strong>${esc(value)}</strong></li>`);
+    const saveButton = `<button class="story-action" type="button" id="story-save-playlist" ${topPlayableSongs.length ? '' : 'disabled'}>Save Top Songs</button>`;
+    const podium = (items) =>
+      items[0]
+        ? `<div class="story-podium">${[1, 0, 2]
+            .map((rank) => {
+              const person = items[rank];
+              return person
+                ? `<div class="story-podium-step rank-${rank + 1}" style="--item-index:${rank}">
+          <img src="${avatarUrl(person.username)}" alt="">
+          <strong><span>${rank + 1}</span> ${esc(person.username)}</strong>
+        </div>`
+                : '';
+            })
+            .join('')}</div>`
+        : '';
 
     return [
       {
         kicker: `Aoede Wrapped ${wrapped.year}`,
-        title: `<span class="story-user-intro"><img src="${avatarUrl(state.username)}" alt="">${esc(state.username || 'Your year')}</span>`,
-        copy: 'A fast pass through what actually played, repeated and survived the year.',
+        title: `<img class="story-brand" src="/assets/android-chrome-192x192.png" alt="Aoede"><span class="story-year">${esc(wrapped.year)}</span>`,
+        html: `<p class="story-edition">${esc(state.campaign?.name || 'The shape of your sound')}</p>
+          <div class="story-user-intro"><img src="${avatarUrl(state.username)}" alt="">${esc(state.username || 'Your year')}</div>`,
         className: 'story-slide-intro'
       },
       {
-        kicker: `${titleCase(personalDuration.unit)} listened`,
-        title:
-          listenedMinutes > 0
-            ? `<span class="story-duration"><span class="story-big-number">${esc(personalDuration.value)}</span><span>${esc(personalDuration.unit)}</span></span>`
-            : 'No listening time yet',
+        kicker: 'Time listened',
+        title: `<span class="story-big-number" data-minute-counter aria-label="${esc(personalDuration.label)}">${number(Math.round(listenedMinutes))}</span><span class="story-unit">Minutes listened</span>`,
         copy:
           listenedMinutes > 0
-            ? `${number(trackedListens)} tracked listens across your library.`
-            : 'Start listening and this slide will unlock with real stats.',
-        className: listenedMinutes > 0 ? '' : 'story-slide-copy'
+            ? `${number(trackedListens)} tracked listens · Equivalent to ${personalDuration.label} with music.`
+            : 'Start listening to unlock this story.',
+        minutes: listenedMinutes,
+        className: 'story-slide-time'
       },
       {
         kicker: 'Your top song',
@@ -528,50 +612,56 @@
           ? `<span class="story-feature-track"><img src="${trackCover(topSong)}" alt=""><span>${esc(topSong.title)}</span></span>`
           : 'No top song yet',
         copy: hasTopSong
-          ? `${esc(topSong.artist || 'Unknown Artist')} - ${number(topSong.stream_count)} plays`
+          ? `${topSong.artist || 'Unknown Artist'}`
           : 'Play more tracks and this slide will unlock with your #1.',
+        html: hasTopSong
+          ? `<p class="story-play-total"><strong data-play-counter>${number(topSong.stream_count)}</strong> plays</p>`
+          : '',
+        plays: safeStreamCount(topSong?.stream_count),
         className: 'story-slide-feature',
         audioSrc: hasTopSong ? trackStream(topSong) : '',
         audioDuration: hasTopSong ? Number(topSong?.duration || 0) : 0
       },
       {
         kicker: 'Top songs',
-        title: `${repeatIcon()}<span>The repeat list</span>`,
+        title: 'On repeat',
         html:
           repeatPlayable.length > 0
-            ? `${repeatPreview(repeatPlayable[0])}${listItems(repeatPlayable, trackRow, 'story-list-media story-repeat-list')}`
+            ? `${repeatPreview(repeatPlayable.at(-1))}${listItems(repeatPlayable, trackRow, 'story-list-media story-repeat-list')}${saveButton}`
             : '<p class="story-copy">No repeat list yet. Keep listening to unlock your top replayed tracks.</p>',
         className: 'story-slide-list story-slide-repeat',
         repeatTracks: repeatPlayable,
-        durationMs: Math.max(
-          state.intervalMs,
-          repeatPlayable.filter((track) => trackStream(track)).length * repeatTrackMs
-        )
+        reversePreviews: true,
+        durationMs: Math.max(state.intervalMs, repeatPlayable.length * (state.campaign?.previewMs || repeatTrackMs))
       },
       {
         kicker: 'Top artists',
         title: esc(hasTopArtist ? topArtist.artist : 'No top artists yet'),
-        html: listItems(topArtists.filter((artist) => validCount(artist.stream_count)).slice(0, 5), (artist, index) => {
-          return `<li class="story-list-with-art">
+        html:
+          `<div class="story-collage">${topArtists
+            .slice(0, 5)
+            .map(
+              (artist, i) => `<div style="--item-index:${i}">${artistBadge(artist.artist, artist.artist_image)}</div>`
+            )
+            .join('')}</div>` +
+          listItems(topArtists.filter((artist) => validCount(artist.stream_count)).slice(0, 5), (artist, index) => {
+            return `<li class="story-list-with-art">
             <span class="story-rank">#${index + 1}</span>
             ${artistBadge(artist.artist, artist.artist_image)}
             <strong>${esc(artist.artist)}</strong>
             <em>${number(artist.stream_count)} plays</em>
           </li>`;
-        }),
-        className: 'story-slide-list'
+          }),
+        className: 'story-slide-list story-slide-artists'
       },
       {
         kicker: 'Top artist sprint',
-        title: 'Who led each month',
-        html: listItems(hasSprint ? sprint : [], (item) => {
-          return `<li class="story-list-with-art">
-            <span class="story-rank">${esc(item.month)}</span>
-            ${artistBadge(item.artist, item.artist_image)}
-            <strong>${esc(item.artist)}</strong>
-            <em>${number(item.plays)} plays</em>
-          </li>`;
-        }),
+        title: 'Artist race',
+        html:
+          '<div class="story-race-month" aria-live="polite"></div><div class="story-race-months">' +
+          (graphics?.months || []).map((month, i) => `<i title="${esc(month)}">${i + 1}</i>`).join('') +
+          '</div><div class="story-race-rows"></div>',
+        race: graphics?.raceModel(sprint, hasTopArtist ? topArtist : null),
         className: 'story-slide-list story-slide-sprint'
       },
       {
@@ -579,11 +669,12 @@
         title: 'Most listening time',
         html:
           validPartyMinutes.length > 0
-            ? listItems(validPartyMinutes, (item, index) => {
+            ? podium(validPartyMinutes) +
+              listItems(validPartyMinutes, (item, index) => {
                 return userRow(item, index, listeningDuration(item.minutes_listened).label);
               })
             : '<p class="story-copy">No party ranking yet. Ask everyone to listen more and come back later.</p>',
-        className: 'story-slide-list'
+        className: 'story-slide-list story-slide-party'
       },
       {
         kicker: 'Wrapped Party',
@@ -591,40 +682,37 @@
         copy: 'Users whose #1 song got the most repeated plays.',
         html:
           validRepeaters.length > 0
-            ? listItems(validRepeaters, (item, index) => {
+            ? podium(validRepeaters) +
+              listItems(validRepeaters, (item, index) => {
                 return userRow(item, index, `${number(item.stream_count)} plays`);
               })
             : '<p class="story-copy">No repeater ranking yet. Replays will appear here once data is stable.</p>',
-        className: 'story-slide-list'
+        className: 'story-slide-list story-slide-party'
       },
       {
         kicker: wrapped.artist_clip?.title || 'A message from Aoede',
         title: 'For the record',
-        copy: wrapped.artist_clip?.message || '',
-        className: 'story-slide-copy'
+        copy: wrapped.artist_clip?.message || 'Thank you for listening with Aoede.',
+        className: 'story-slide-message'
       },
       {
         kicker: 'Summary',
-        title: 'Your wrapped at a glance',
-        copy: 'Save your top songs playlist, then open the full summary.',
-        html: `<div class="story-resume-grid">
-            <div><span>Listened</span><strong>${esc(personalDuration.label)}</strong></div>
-            <div><span>Tracked listens</span><strong>${number(trackedListens)}</strong></div>
-            <div><span>Top artist</span><strong>${esc(hasTopArtist ? topArtist.artist : 'No data')}</strong></div>
-            <div><span>Top song</span><strong>${esc(hasTopSong ? topSong.title : 'No data')}</strong></div>
-            <div><span>Top Songs playlist</span><strong>${number(topPlayableSongs.length)} tracks</strong></div>
-        </div>
-        <div class="story-actions">
-            <button class="story-action" type="button" id="story-save-playlist" ${topPlayableSongs.length ? '' : 'disabled'}>Save Top Songs</button>
-            <a class="story-action secondary" id="story-open-summary" href="/wrapped/${state.year}">Summary</a>
-        </div>`,
-        className: 'story-slide-copy'
+        title: `${esc(state.username || 'Your year')} <span> / ${esc(wrapped.year)}</span>`,
+        html: `<div class="story-totals"><div><strong>${esc(personalDuration.label)}</strong><span>Listened</span></div>
+          <div><strong>${number(trackedListens)}</strong><span>Tracked listens</span></div></div>
+          <div class="story-summary-ranks"><section><h2>Top artists</h2>${list(state.shareInfo.artists)}</section>
+            <section><h2>Top songs</h2>${list(state.shareInfo.songs)}</section></div>
+          <div class="story-actions">${saveButton}<a class="story-action secondary" id="story-open-summary" href="/wrapped/${state.year}">Summary</a>
+            <button type="button" class="story-action secondary" id="story-share-portrait">Portrait PNG</button>
+            <button type="button" class="story-action secondary" id="story-share-square">Square PNG</button>
+            <p class="story-share-status" id="story-share-status" role="status"></p></div>`,
+        className: 'story-slide-summary'
       }
     ];
   }
 
   function slideDuration(slide = state.slides[state.index]) {
-    return Number(slide?.durationMs || state.intervalMs);
+    return Number(slide?.durationMs || state.campaign?.scenes[state.index]?.ms || state.intervalMs);
   }
 
   function renderProgress(slide) {
@@ -641,32 +729,65 @@
     const slide = state.slides[state.index];
     if (!slide || state.closed) return;
     stopAudio();
+    window.cancelAnimationFrame?.(state.frame);
+    state.frameTime = state.offset;
     renderProgress(slide);
     const article = document.createElement('article');
     article.className = `story-slide ${slide.className || ''} ${direction < 0 ? 'slide-enter-left' : 'slide-enter-right'}`;
     if (state.paused) article.classList.add('is-static');
     article.dataset.slide = String(state.index);
+    article.addEventListener(
+      'error',
+      (event) => {
+        const image = event.target;
+        if (image?.tagName !== 'IMG' || image.dataset.fallback) return;
+        image.dataset.fallback = 'true';
+        image.src = '/assets/android-chrome-192x192.png';
+      },
+      true
+    );
+    article.style.setProperty('--resume-offset', `-${state.offset}ms`);
     article.innerHTML = `
-        <div class="story-kicker">${esc(slide.kicker)}</div>
+        <div class="story-kicker">${String(state.index + 1).padStart(2, '0')} / ${esc(slide.kicker)}</div>
         <h1 class="story-title">${slide.title}</h1>
         ${slide.copy ? `<p class="story-copy">${esc(slide.copy)}</p>` : ''}
         ${slide.html || ''}`;
-    article.querySelectorAll('.story-list li, .story-resume-grid > div').forEach((item, index) => {
+    article.querySelectorAll('.story-list li, .story-collage > div').forEach((item, index) => {
       item.style.setProperty('--item-index', index);
     });
     stage.replaceChildren(article);
     stage.scrollTop = 0;
     setSlideTheme();
     bindSlideActions();
+    if (
+      state.index > 0 &&
+      !slide.audioSrc &&
+      !slide.repeatTracks?.length &&
+      !state.offset &&
+      !reducedMotion() &&
+      !state.paused &&
+      !state.backgroundAudio.paused
+    ) {
+      state.introAudio.currentTime = 0;
+      state.introAudio.volume = 0.16;
+      state.introAudio.play().catch(() => {});
+      setTimer('cue', () => state.introAudio.pause(), 540);
+    }
     playSlideAudio(slide);
     startRepeatList(slide);
+    preloadNext();
     prev.disabled = state.index === 0;
     next.disabled = false;
     next.setAttribute('aria-label', state.index === state.slides.length - 1 ? 'Open summary' : 'Next slide');
     scheduleNext();
+    animateScene(article, slide);
   }
 
   function stopAudio(clearRepeat = true) {
+    if (state.timers.has('cue')) {
+      clearTimer('cue');
+      state.introAudio.pause();
+    }
     clearTimer('preview');
     if (clearRepeat) clearTimer('repeat');
     state.activePreviewToken += 1;
@@ -691,7 +812,7 @@
       const duration = Number(audio.duration || fallbackDuration || 0);
       if (Number.isFinite(duration) && duration > 18) {
         const maxStart = Math.max(0, duration - durationMs / 1000 - 2);
-        audio.currentTime = Math.floor(Math.random() * maxStart);
+        audio.currentTime = Math.min(duration - 1, Math.floor(maxStart * 0.4) + preview.offset / 1000);
       }
       preview.positioned = true;
     }
@@ -721,7 +842,7 @@
       .catch(showSoundPrompt);
   }
 
-  function playPreviewAudio(src, durationMs, volume = PREVIEW_BASE_VOLUME_TOP, fallbackDuration = 0) {
+  function playPreviewAudio(src, durationMs, volume = PREVIEW_BASE_VOLUME_TOP, fallbackDuration = 0, offset = 0) {
     if (!src || state.closed) return;
     // Invalidate loading callbacks before reusing a media element on another slide.
     stopAudio(false);
@@ -732,13 +853,15 @@
       audio.src = src;
       state.preloadedAudios.set(src, audio);
     }
-    audio.volume = volume;
+    audio.volume = graphics && window.requestAnimationFrame ? 0 : volume;
     state.currentAudio = audio;
     state.preview = {
       audio,
       token: state.activePreviewToken,
       durationMs,
       fallbackDuration,
+      volume,
+      offset,
       positioned: false,
       finished: false,
       onReady: resumePreview
@@ -753,11 +876,20 @@
 
   function playSlideAudio(slide) {
     if (!slide.audioSrc) return;
-    playPreviewAudio(slide.audioSrc, slideDuration(slide) - 400, PREVIEW_BASE_VOLUME_TOP, slide.audioDuration);
+    const length = Math.min(slideDuration(slide) - 400, state.campaign?.previewMs || state.intervalMs);
+    if (state.offset < length)
+      playPreviewAudio(
+        slide.audioSrc,
+        length - state.offset,
+        PREVIEW_BASE_VOLUME_TOP,
+        slide.audioDuration,
+        state.offset
+      );
   }
 
   function startRepeatList(slide) {
     const tracks = (slide.repeatTracks || []).filter((track) => trackStream(track));
+    if (slide.reversePreviews) tracks.reverse();
     if (!tracks.length) return;
 
     clearTimer('preview');
@@ -765,13 +897,17 @@
 
     const now = document.getElementById('story-repeat-now');
     const rows = [...stage.querySelectorAll('.story-repeat-list li')];
-    const slotMs = repeatTrackMs;
-    let index = 0;
+    const slotMs = state.campaign?.previewMs || repeatTrackMs;
+    let index = Math.floor(state.offset / slotMs);
+    let offset = state.offset % slotMs;
+    if (index >= tracks.length) return;
 
     const showTrack = () => {
       if (state.closed || state.slides[state.index] !== slide) return;
       const track = tracks[index % tracks.length];
-      rows.forEach((row, rowIndex) => row.classList.toggle('is-playing', rowIndex === index % tracks.length));
+      rows.forEach((row, rowIndex) =>
+        row.classList.toggle('is-playing', rowIndex === (slide.reversePreviews ? tracks.length - 1 - index : index))
+      );
       if (now) {
         now.classList.remove('is-changing');
         void now.offsetWidth;
@@ -784,17 +920,66 @@
             <em>${esc(track.artist || 'Unknown Artist')}</em>
           </div>`;
       }
-      playPreviewAudio(trackStream(track), slotMs - 350, PREVIEW_BASE_VOLUME_REPEAT, Number(track.duration || 0));
+      if (offset < slotMs - 350)
+        playPreviewAudio(
+          trackStream(track),
+          slotMs - 350 - offset,
+          PREVIEW_BASE_VOLUME_REPEAT,
+          Number(track.duration || 0),
+          offset
+        );
       index += 1;
       if (index < tracks.length) {
-        setTimer('repeat', showTrack, slotMs);
+        setTimer('repeat', showTrack, slotMs - offset);
       }
+      offset = 0;
     };
 
     showTrack();
   }
 
   function bindSlideActions() {
+    for (const [id, square] of [
+      ['story-share-portrait', false],
+      ['story-share-square', true]
+    ]) {
+      const button = document.getElementById(id);
+      if (!button || !graphics || !state.campaign) continue;
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        const status = document.getElementById('story-share-status');
+        const name = `aoede-wrapped-${state.year}-${square ? 'square' : 'portrait'}.png`;
+        try {
+          const blob = await graphics.poster(state.campaign.scenes[9], state.shareInfo, square);
+          if (!button.isConnected) return;
+          const file = new window.File([blob], name, { type: 'image/png' });
+          let shared = false;
+          if (navigator.canShare?.({ files: [file] })) {
+            try {
+              await navigator.share({ files: [file], title: 'Aoede Wrapped' });
+              shared = true;
+            } catch (error) {
+              if (error.name === 'AbortError') return;
+            }
+          }
+          if (!shared) {
+            const url = window.URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = name;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            window.setTimeout(() => window.URL.revokeObjectURL(url), 30000);
+          }
+          if (status) status.textContent = shared ? 'Image shared.' : 'PNG downloaded.';
+        } catch {
+          if (status) status.textContent = 'Could not export the image. Try again.';
+        } finally {
+          button.disabled = false;
+        }
+      });
+    }
     document.getElementById('story-open-summary')?.addEventListener('click', (event) => {
       event.preventDefault();
       closeStoryToResume();
@@ -827,7 +1012,29 @@
 
   function scheduleNext() {
     clearTimer('slide');
-    if (state.index < state.slides.length - 1) setTimer('slide', () => go(1), slideDuration());
+    setTimer(
+      'slide',
+      () => {
+        if (state.index < state.slides.length - 1) go(1);
+        else {
+          state.frameTime = slideDuration();
+          setStoryPaused(true);
+        }
+      },
+      Math.max(0, slideDuration() - state.offset)
+    );
+  }
+
+  function preloadNext() {
+    if (!window.Image) return;
+    const nextSlide = state.slides[state.index + 1];
+    if (!nextSlide) return;
+    const template = document.createElement('template');
+    template.innerHTML = (nextSlide.title || '') + (nextSlide.html || '');
+    [...template.content.querySelectorAll('img[src]')].slice(0, 6).forEach((img) => {
+      const preload = new window.Image();
+      preload.src = img.src;
+    });
   }
 
   function go(direction) {
@@ -838,11 +1045,12 @@
       return;
     }
     state.index = nextIndex;
+    state.offset = 0;
     renderSlide(direction);
   }
 
   function syncPaused(forcePaused = false) {
-    const paused = state.userPaused || document.hidden || forcePaused;
+    const paused = state.userPaused || state.holding || document.hidden || forcePaused;
     if (state.closed || state.paused === paused) return;
     state.paused = paused;
     root.classList.toggle('is-paused', paused);
@@ -856,6 +1064,7 @@
       } else armTimer(name, timer);
     }
     if (paused) {
+      window.cancelAnimationFrame?.(state.frame);
       state.currentAudio?.pause();
       state.backgroundAudio.pause();
       state.introAudio.pause();
@@ -865,6 +1074,8 @@
     else if (state.slides.length) {
       startBackgroundAudio();
       resumePreview();
+      if (state.timers.has('cue')) state.introAudio.play().catch(() => {});
+      state.continueFrame?.();
     }
     updateWrappedMediaSession();
   }
@@ -892,6 +1103,7 @@
 
   function stopStoryAudio() {
     state.closed = true;
+    window.cancelAnimationFrame?.(state.frame);
     state.finishIntro?.();
     for (const name of state.timers.keys()) clearTimer(name);
     stopAudio();
@@ -899,20 +1111,92 @@
     state.backgroundAudio.pause();
     state.introAudio.pause();
     teardownWrappedMediaSession();
+    state.loudness.context?.close().catch(() => {});
+    state.preloadedAudios.clear();
+  }
+
+  function storePosition(reset = false) {
+    if (!state.slides.length) return;
+    try {
+      const key = `aoede:wrapped:${state.year}:${state.username}`;
+      if (reset) window.sessionStorage.removeItem(key);
+      else
+        window.sessionStorage.setItem(
+          key,
+          JSON.stringify({
+            index: state.index,
+            elapsed: elapsedOnSlide(),
+            paused: state.userPaused
+          })
+        );
+    } catch {
+      /* Private browsing can disable storage. */
+    }
+  }
+
+  function restorePosition() {
+    try {
+      const saved = JSON.parse(window.sessionStorage.getItem(`aoede:wrapped:${state.year}:${state.username}`));
+      if (!saved || !Number.isInteger(saved.index) || saved.index < 0 || saved.index >= state.slides.length) return;
+      state.index = saved.index;
+      state.offset = Math.max(0, Math.min(slideDuration() - 150, Number(saved.elapsed) || 0));
+      setStoryPaused(saved.paused === true);
+    } catch {
+      /* Invalid or unavailable storage. */
+    }
+  }
+
+  function bindGestures() {
+    let press = null;
+    let hold;
+    const clear = () => {
+      window.clearTimeout(hold);
+      press = null;
+      state.holding = false;
+      syncPaused();
+    };
+    stage.addEventListener('pointerdown', (event) => {
+      if (!event.isPrimary || event.button > 0 || event.target.closest('button, a, input, select')) return;
+      press = { x: event.clientX, y: event.clientY, id: event.pointerId, held: false };
+      stage.setPointerCapture?.(event.pointerId);
+      hold = window.setTimeout(() => {
+        if (!press) return;
+        press.held = state.holding = true;
+        syncPaused();
+      }, 490);
+    });
+    stage.addEventListener('pointermove', (event) => {
+      if (press && (Math.abs(event.clientX - press.x) > 12 || Math.abs(event.clientY - press.y) > 12))
+        window.clearTimeout(hold);
+    });
+    stage.addEventListener('pointercancel', clear);
+    stage.addEventListener('lostpointercapture', clear);
+    stage.addEventListener('pointerup', (event) => {
+      if (!press || event.pointerId !== press.id) return;
+      const { x, y, held } = press;
+      const dx = event.clientX - x;
+      clear();
+      if (held || Math.abs(event.clientY - y) > 24) return;
+      if (Math.abs(dx) > 52) go(dx < 0 ? 1 : -1);
+      else if (x < stage.clientWidth * 0.16 || x > stage.clientWidth * 0.84) go(x < stage.clientWidth / 2 ? -1 : 1);
+    });
   }
 
   function closeStoryToResume() {
+    storePosition(true);
     stopStoryAudio();
     window.location.replace(`/wrapped/${state.year}`);
   }
 
   function closeStory() {
+    storePosition();
     stopStoryAudio();
     window.location.replace('/portal#home');
   }
 
   async function init() {
     createBackdrop();
+    bindGestures();
     resumeTop.href = `/wrapped/${state.year}`;
     setupWrappedMediaSession();
     close.addEventListener('click', (event) => {
@@ -969,6 +1253,7 @@
     window.addEventListener('keydown', state.keydownHandler, true);
     document.addEventListener('visibilitychange', () => syncPaused());
     window.addEventListener('pagehide', (event) => {
+      if (!state.closed) storePosition();
       if (event.persisted) {
         syncPaused(true);
         teardownWrappedMediaSession();
@@ -984,12 +1269,16 @@
       event.preventDefault();
       closeStoryToResume();
     });
-    const intro = renderIntro();
-
-    const [wrapped, party] = await Promise.all([
+    const responses = Promise.all([
       fetchJson(`/api/wrapped/${encodeURIComponent(state.year)}`),
       fetchJson(`/api/wrapped/${encodeURIComponent(state.year)}/party`)
     ]);
+    const campaigns = await fetchJson('/assets/wrapped_story/campaigns.json');
+    if (state.closed) return;
+    const campaignFor = (year) => campaigns?.campaigns?.[campaigns?.years?.[year] || campaigns?.default];
+    state.campaign = campaignFor(state.year);
+    const intro = renderIntro();
+    const [wrapped, party] = await responses;
 
     await intro;
     if (state.closed) return;
@@ -1006,7 +1295,9 @@
 
     state.year = Number(wrapped.year || state.year);
     resumeTop.href = `/wrapped/${state.year}`;
+    state.campaign = campaignFor(state.year);
     state.slides = buildSlides(wrapped, party);
+    restorePosition();
 
     setupWrappedMediaSession();
     renderSlide(1);

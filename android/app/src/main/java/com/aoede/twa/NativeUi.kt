@@ -6374,7 +6374,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
             setMargins(-root.paddingLeft, -root.paddingTop, -root.paddingRight, -root.paddingBottom)
             panel.layoutParams = this
         }
-        panel.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+        panel.applySafeInsets(safe.left, safe.top, safe.right, safe.bottom)
     }
 
     fun showWrapped(data: JSONObject, progress: android.os.Bundle? = null) {
@@ -6397,6 +6397,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
     fun hidePlayer() {
         val panel = fullscreen ?: return
         (panel as? NativePlayerView)?.foreground(false)
+        (panel as? NativeWrappedStory)?.foreground(false)
         fullscreen = null
         updateFull = null
         syncViceMotion()

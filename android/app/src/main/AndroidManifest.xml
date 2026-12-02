@@ -32,6 +32,11 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
         </provider>
 
+        <provider android:name=".WrappedFileProvider"
+            android:authorities="${applicationId}.wrapped" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/wrapped_paths" />
+        </provider>
+
         <receiver android:name=".PlaybackWidget" android:exported="false" android:label="@string/widget_description">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/playback_widget" />

@@ -28,7 +28,8 @@ import org.robolectric.annotation.GraphicsMode
 class NativeAppearanceCaptureTest {
     @Test
     fun captureCanonicalMobileRoutes() {
-        val directory = System.getenv("AOEDE_NATIVE_PREVIEWS")
+        val wrappedDirectory = System.getenv("AOEDE_WRAPPED_PREVIEWS")
+        val directory = wrappedDirectory ?: System.getenv("AOEDE_NATIVE_PREVIEWS")
         assumeNotNull(directory)
         val output = File(directory!!).apply { mkdirs() }
         val app = RuntimeEnvironment.getApplication() as AoedeApp
@@ -235,6 +236,65 @@ class NativeAppearanceCaptureTest {
             return null
         }
         try {
+            if (wrappedDirectory != null) {
+                val data = JSONObject(java.net.URL("http://127.0.0.1:8765/api/wrapped/2026").readText())
+                data.put("_party", JSONObject(java.net.URL("http://127.0.0.1:8765/api/wrapped/2026/party").readText()))
+                ui.create()
+                settle()
+                repeat(10) { index ->
+                    ui.showWrapped(data, android.os.Bundle().apply {
+                        putInt("slide", index)
+                        putLong("elapsed", if (index == 5) 4100 else 2400)
+                        putBoolean("paused", true)
+                    })
+                    val name = "classic-dark-wrapped-${(index + 1).toString().padStart(2, '0')}"
+                    capture(name)
+                    val root = activity.findViewById<View>(R.id.main_root)
+                    val panel = root.findViewWithTag<NativeWrappedStory>("native-wrapped-story")
+                    assertNotNull(panel)
+                    assertEquals(index, panel.saveState().getInt("slide"))
+                    assertNotNull(findDescription(panel, "Resume story"))
+                    if (index == 1) {
+                        val counters = arrayListOf<View>()
+                        panel.findViewsWithText(counters, java.text.NumberFormat.getIntegerInstance().format(26341),
+                            View.FIND_VIEWS_WITH_TEXT)
+                        assertTrue("The static minutes counter must equal the API total", counters.isNotEmpty())
+                    }
+                }
+                val authority = "${app.packageName}.wrapped"
+                val provider = requireNotNull(app.packageManager.resolveContentProvider(authority, 0))
+                assertFalse(provider.exported)
+                assertTrue(provider.grantUriPermissions)
+                assertEquals("content", androidx.core.content.FileProvider.getUriForFile(
+                    app, authority, File(app.cacheDir, "wrapped/story.png")).scheme)
+                assertTrue(runCatching { androidx.core.content.FileProvider.getUriForFile(
+                    app, authority, File(app.cacheDir, "updates/aoede-update.apk")) }.isFailure)
+                val root = activity.findViewById<View>(R.id.main_root)
+                for ((label, height) in listOf("Share portrait PNG" to 1920, "Share square PNG" to 1080)) {
+                    val controls = arrayListOf<View>()
+                    root.findViewsWithText(controls, label, View.FIND_VIEWS_WITH_TEXT)
+                    val previous = File(app.cacheDir, "wrapped").listFiles().orEmpty().toSet()
+                    assertTrue(controls.first { it is android.widget.Button }.performClick())
+                    var export: File? = null
+                    for (attempt in 0 until 500) {
+                        Thread.sleep(12)
+                        shadowOf(Looper.getMainLooper()).idle()
+                        val file = File(app.cacheDir, "wrapped").listFiles().orEmpty()
+                            .firstOrNull { it !in previous && it.length() > 0 }
+                        if (file != null && shadowOf(activity).nextStartedActivity?.action == android.content.Intent.ACTION_CHOOSER) {
+                            export = file
+                            break
+                        }
+                    }
+                    val result = requireNotNull(export)
+                    val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(result.path, size)
+                    assertEquals(1080, size.outWidth)
+                    assertEquals(height, size.outHeight)
+                    result.copyTo(File(output, if (height == 1920) "portrait.png" else "square.png"), overwrite = true)
+                }
+                return
+            }
             for (theme in listOf("classic", "glass", "vitrine", "vice")) for (scheme in
                 listOf("dark", "light")) {
                 RuntimeEnvironment.setQualifiers(

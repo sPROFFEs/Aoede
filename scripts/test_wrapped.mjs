@@ -154,3 +154,25 @@ assert.equal(app.state.closed, true);
 app.context.fetch = async () => ({ ok: true, json: async () => { throw SyntaxError('HTML'); } });
 assert.equal(await app.fetchJson('/api/wrapped/2026'), null);
 console.log('PASS: Wrapped clocks, pause/visibility, cancelled previews, repeat continuation, Aoede intro, reduced motion, navigation and partial API failure.');
+
+const campaignFile = JSON.parse(await readFile(new URL('../Aoede/assets/wrapped_story/campaigns.json', import.meta.url), 'utf8'));
+const campaign = campaignFile.campaigns[campaignFile.years[2026]];
+assert.equal(campaign.scenes.length, 10);
+assert.equal(new Set(campaign.scenes.map(({ motif }) => motif)).size, 10);
+assert.ok(campaign.attackMs + campaign.releaseMs < campaign.previewMs);
+
+const graphicsContext = vm.createContext({ window: {}, document: {} });
+vm.runInContext(await readFile(new URL('../Aoede/assets/wrapped_story/graphics.js', import.meta.url), 'utf8'), graphicsContext);
+const graphics = graphicsContext.window.AoedeWrappedGraphics;
+const sprint = graphics.raceModel([
+  { month: 1, artists: [{ artist: 'First', played_seconds: 24 }] },
+  { month: 4, artists: [{ artist: 'Leader', played_seconds: 55 }] }
+], { artist: 'Annual winner' });
+const raceDuration = campaign.scenes[5].ms;
+const step = Math.floor((raceDuration - 2600) / 12);
+assert.equal(graphics.raceFrame(sprint, 0, raceDuration).rows[0].artist, 'First');
+assert.equal(graphics.raceFrame(sprint, step, raceDuration).rows.length, 0); // Keep empty months in the timeline.
+assert.equal(graphics.raceFrame(sprint, step * 3, raceDuration).rows[0].artist, 'Leader');
+assert.equal(graphics.raceFrame(sprint, step * 12, raceDuration).rows[0].artist, 'Annual winner');
+assert.equal(graphics.raceFrame(sprint, step * 3, raceDuration).peak, 55);
+console.log('PASS: shared campaign has ten distinct scenes and the artist race uses the real monthly/annual rankings.');

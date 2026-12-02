@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "default": "signal-2026",
+  "years": { "2026": "signal-2026" },
+  "campaigns": {
+    "signal-2026": {
+      "name": "The shape of your sound",
+      "introMs": 2400,
+      "previewMs": 8000,
+      "attackMs": 260,
+      "releaseMs": 420,
+      "scenes": [
+        { "motif": "orbit", "surface": "#211332", "accent": "#e6d6ff", "ink": "#ff51a9", "ms": 8300 },
+        { "motif": "contour", "surface": "#122520", "accent": "#caff72", "ink": "#59ddaa", "ms": 9800 },
+        { "motif": "prism", "surface": "#331526", "accent": "#fff0bf", "ink": "#ff6d82", "ms": 11000 },
+        { "motif": "sleeve", "surface": "#201643", "accent": "#decaff", "ink": "#ac8bff", "ms": 10000 },
+        { "motif": "collage", "surface": "#2d2117", "accent": "#ffe482", "ink": "#ff9370", "ms": 11000 },
+        { "motif": "race", "surface": "#122038", "accent": "#bce6ff", "ink": "#669bff", "ms": 22000 },
+        { "motif": "podium", "surface": "#35241d", "accent": "#ffe8a6", "ink": "#ff9149", "ms": 12100 },
+        { "motif": "repeat", "surface": "#3e172b", "accent": "#ffd0ed", "ink": "#ff558d", "ms": 12100 },
+        { "motif": "ribbon", "surface": "#231633", "accent": "#f8d7ff", "ink": "#a87cff", "ms": 14500 },
+        { "motif": "print", "surface": "#251842", "accent": "#e9fb92", "ink": "#ad87ff", "ms": 16000 }
+      ]
+    }
+  }
+}
