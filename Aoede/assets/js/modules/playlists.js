@@ -385,8 +385,12 @@ export async function renderPlaylist(container, playlistId, isCurrent = state.vi
   const downloadedInPlaylist = downloadableTracks.filter((t) =>
     offlineStore.isTrackAvailableOfflineSync(t.track_id || t.id || t.db_id)
   );
-  const isFullyDownloaded = downloadableTracks.length > 0 && downloadedInPlaylist.length === downloadableTracks.length;
-  const isPartiallyDownloaded = downloadedInPlaylist.length > 0 && !isFullyDownloaded;
+  const savedOffline =
+    downloadedInPlaylist.length > 0 &&
+    (await offlineStore.listOfflinePlaylists().catch(() => [])).some((item) => Number(item.id) === numId);
+  if (!isCurrent()) return;
+  const isFullyDownloaded = savedOffline && downloadedInPlaylist.length === downloadableTracks.length;
+  const isPartiallyDownloaded = savedOffline && !isFullyDownloaded;
 
   const offlineButton =
     downloadableTracks.length > 0
@@ -1568,7 +1572,7 @@ export async function togglePlaylistOfflineDownload(playlistId) {
 
   if (btn && btn.classList.contains('downloaded')) {
     const shouldRemove = await ui.confirmDialog({
-      message: `Remove this ${collectionLabel(playlistId).toLowerCase()} and its downloaded songs from offline storage?`,
+      message: `Remove the offline copy of this ${collectionLabel(playlistId).toLowerCase()}?`,
       confirmLabel: 'Remove'
     });
     if (shouldRemove) {
@@ -1584,7 +1588,30 @@ export async function togglePlaylistOfflineDownload(playlistId) {
   await downloadPlaylistOffline(playlistId);
 }
 
+const activeOfflineCollections = new Set();
+
 export async function downloadPlaylistOffline(playlistId) {
+  const id = Number(playlistId);
+  if (!Number.isSafeInteger(id) || id <= 0 || activeOfflineCollections.has(id)) return;
+  activeOfflineCollections.add(id);
+  const button = document.getElementById(`pl-offline-btn-${id}`);
+  if (button) button.disabled = true;
+  try {
+    await saveCollectionOffline(id, button);
+  } catch (error) {
+    if (button?.classList.contains('downloading')) {
+      button.className = 'btn-secondary playlist-offline-btn';
+      button.innerHTML = '<i data-lucide="arrow-down-circle" width="16" height="16"></i><span>Download</span>';
+      ui.refreshIcons(button);
+    }
+    ui.showToast(error.message || 'Could not save this collection offline', 'error');
+  } finally {
+    activeOfflineCollections.delete(id);
+    if (button) button.disabled = false;
+  }
+}
+
+async function saveCollectionOffline(playlistId, btn) {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     ui.showToast('Cannot download while offline', 'error');
     return;
@@ -1592,18 +1619,27 @@ export async function downloadPlaylistOffline(playlistId) {
 
   const numId = Number(playlistId);
   let playlistData = null;
-  let tracks = state.currentViewList || [];
+  let tracks =
+    state.currentViewName === 'playlist' && Number(state.currentViewParam) === numId ? state.currentViewList || [] : [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
 
   try {
-    const res = await fetch(api.playlistPath(numId));
+    const res = await fetch(api.playlistPath(numId), { signal: controller.signal });
+    if ([401, 403, 404].includes(res.status)) {
+      ui.showToast('This collection is no longer available to you.', 'error');
+      return;
+    }
     if (res.ok) {
       playlistData = await res.json();
-      if (playlistData && Array.isArray(playlistData.tracks) && playlistData.tracks.length > 0) {
+      if (playlistData && Array.isArray(playlistData.tracks)) {
         tracks = playlistData.tracks;
       }
     }
   } catch {
     /* fallback to currentViewList */
+  } finally {
+    clearTimeout(timer);
   }
 
   const plName =
@@ -1623,7 +1659,6 @@ export async function downloadPlaylistOffline(playlistId) {
     return;
   }
 
-  const btn = document.getElementById(`pl-offline-btn-${playlistId}`);
   if (btn) {
     btn.className = 'btn-secondary playlist-offline-btn downloading';
     btn.innerHTML = `<i data-lucide="loader-2" class="spin" width="16" height="16"></i><span>Starting...</span>`;
@@ -1647,17 +1682,6 @@ export async function downloadPlaylistOffline(playlistId) {
 
   for (let i = 0; i < total; i++) {
     const t = localTracks[i];
-    const isAlreadyOffline = offlineStore.isTrackAvailableOfflineSync(t.db_id);
-
-    if (isAlreadyOffline) {
-      downloadedCount++;
-      if (btn) {
-        const span = btn.querySelector('span');
-        if (span) span.textContent = `Downloading (${downloadedCount}/${total})`;
-      }
-      continue;
-    }
-
     try {
       if (btn) {
         const span = btn.querySelector('span');
@@ -1679,7 +1703,6 @@ export async function downloadPlaylistOffline(playlistId) {
     }
   }
 
-  downloadedCount = localTracks.filter((track) => offlineStore.isTrackAvailableOfflineSync(track.db_id)).length;
   if (downloadedCount < total) {
     if (btn) {
       btn.className = 'btn-secondary playlist-offline-btn partial';

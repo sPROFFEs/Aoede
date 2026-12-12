@@ -12,7 +12,7 @@ let facetSort = 'recent';
 const facetLimit = 50;
 let facetOffset = 0;
 let showMetadataAlbums = false;
-let libraryRequest = 0;
+let libraryController = null;
 let libraryLayout = window.innerWidth <= 768 ? 'list' : 'grid';
 try {
   const saved = localStorage.getItem('aoede_library_layout');
@@ -172,9 +172,48 @@ function savedLibraryContent(playlists) {
   );
 }
 
+export function cancelLibraryRequest() {
+  libraryController?.abort();
+  libraryController = null;
+}
+
+async function runLibraryRequest(load) {
+  cancelLibraryRequest();
+  const controller = (libraryController = new AbortController());
+  const isViewCurrent = state.viewGuard();
+  const isCurrent = () => libraryController === controller && isViewCurrent();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    await load({ signal: controller.signal }, isCurrent);
+  } finally {
+    clearTimeout(timer);
+    if (libraryController === controller) libraryController = null;
+  }
+}
+
+async function readLibraryData(snapshot, read, empty, isCurrent) {
+  const valid = (value) => Array.isArray(Array.isArray(empty) ? value : value?.items);
+  let failure;
+  if (navigator.onLine && !window.AOEDE_NATIVE_OFFLINE) {
+    try {
+      const data = await read();
+      if (!valid(data)) throw new Error('Invalid library response');
+      if (isCurrent()) void offlineStore.saveLibrarySnapshot(snapshot, data);
+      return data;
+    } catch (error) {
+      if (!isCurrent() || [401, 403].includes(error.status)) throw error;
+      failure = error;
+    }
+  }
+  const cached = await offlineStore.getLibrarySnapshot(snapshot);
+  if (valid(cached)) return cached;
+  if (failure) throw failure;
+  return empty;
+}
+
+const emptyPage = { items: [], total: 0, has_more: false };
+
 export async function renderLibrary(container, kind = null) {
-  const request = ++libraryRequest;
-  const isCurrent = state.viewGuard();
   const validKinds = ['all', 'playlists', 'songs', 'artists', 'albums', 'genres'];
   if (kind === 'offline') {
     window.loadView('offline');
@@ -187,87 +226,49 @@ export async function renderLibrary(container, kind = null) {
     facetOffset = 0;
   }
   activeKind = selectedKind;
-  state.setCurrentViewList([]);
   const browsingCollections =
-    ['all', 'playlists'].includes(activeKind) || (activeKind === 'albums' && !showMetadataAlbums);
-  const snapshot = `library-page:${JSON.stringify([activeKind, facetQuery, facetSort, facetOffset])}`;
-  try {
-    if (browsingCollections) {
-      let playlists = [];
-      if (navigator.onLine) {
-        playlists = await api.fetchPlaylists();
-        if (!isCurrent() || request !== libraryRequest) return;
+    ['all', 'playlists'].includes(selectedKind) || (selectedKind === 'albums' && !showMetadataAlbums);
+  const filters = { q: facetQuery, sort: facetSort, limit: facetLimit, offset: facetOffset };
+  const snapshot = `library-page:${JSON.stringify([selectedKind, facetQuery, facetSort, facetOffset])}`;
+  await runLibraryRequest(async (options, isCurrent) => {
+    try {
+      if (browsingCollections) {
+        const playlists = await readLibraryData('playlists', () => api.fetchPlaylists(options), [], isCurrent);
+        if (!isCurrent()) return;
         state.setUserPlaylists(playlists);
-        await offlineStore.saveLibrarySnapshot('playlists', playlists);
+        state.setCurrentViewList([]);
+        container.innerHTML = savedLibraryContent(playlists);
+        window.renderSidebarPlaylists?.();
       } else {
-        playlists = (await offlineStore.getLibrarySnapshot('playlists')) || [];
+        const songs = selectedKind === 'songs';
+        const read = songs
+          ? () => api.fetchLibraryTracks(filters, options)
+          : () => api.fetchLibraryFacets(selectedKind, filters, options);
+        const page = await readLibraryData(snapshot, read, emptyPage, isCurrent);
+        if (!isCurrent()) return;
+        state.setCurrentViewList(songs ? page.items : []);
+        const heading =
+          selectedKind === 'albums'
+            ? `<h2>${ui.t('library.metadata_title', 'Albums from song metadata')}</h2><p class="modal-subtitle">${ui.t('library.metadata_description', 'Groups based on song tags may be incomplete. Turn off metadata browsing to open your saved, editable albums.')}</p>`
+            : '';
+        const body = page.items.length
+          ? songs
+            ? trackList(page.items)
+            : `<div class="library-cards-grid">${page.items.map((facet) => facetCard(selectedKind, facet)).join('')}</div>`
+          : `<div class="empty-state"><p>${songs ? ui.t('library.no_songs', 'No songs match this filter.') : ui.t('library.no_metadata', 'No matching metadata found.')}</p></div>`;
+        container.innerHTML = shell(heading + body, true, page.total || 0, Boolean(page.has_more));
       }
-      if (!isCurrent() || request !== libraryRequest) return;
-      container.innerHTML = savedLibraryContent(playlists);
-      window.renderSidebarPlaylists?.();
-    } else if (activeKind === 'songs') {
-      const page = navigator.onLine
-        ? await api.fetchLibraryTracks({ q: facetQuery, sort: facetSort, limit: facetLimit, offset: facetOffset })
-        : (await offlineStore.getLibrarySnapshot(snapshot)) || { items: [], total: 0 };
-      if (!isCurrent() || request !== libraryRequest) return;
-      if (navigator.onLine) await offlineStore.saveLibrarySnapshot(snapshot, page);
-      if (!isCurrent() || request !== libraryRequest) return;
-      state.setCurrentViewList(page.items || []);
-      container.innerHTML = shell(
-        page.items?.length
-          ? trackList(page.items)
-          : `<div class="empty-state"><p>${ui.t('library.no_songs', 'No songs match this filter.')}</p></div>`,
-        true,
-        page.total || 0,
-        Boolean(page.has_more)
-      );
-    } else {
-      let page = { items: [], total: 0, has_more: false };
-      if (navigator.onLine) {
-        page = await api.fetchLibraryFacets(activeKind, {
-          q: facetQuery,
-          sort: facetSort,
-          limit: facetLimit,
-          offset: facetOffset
-        });
-        if (!isCurrent() || request !== libraryRequest) return;
-        await offlineStore.saveLibrarySnapshot(snapshot, page);
-      } else {
-        page = (await offlineStore.getLibrarySnapshot(snapshot)) || {
-          items: [],
-          total: 0,
-          has_more: false
-        };
-      }
-      if (!isCurrent() || request !== libraryRequest) return;
-      const facets = page.items || [];
-      container.innerHTML = shell(
-        (activeKind === 'albums'
-          ? `<h2>${ui.t('library.metadata_title', 'Albums from song metadata')}</h2><p class="modal-subtitle">${ui.t('library.metadata_description', 'Groups based on song tags may be incomplete. Turn off metadata browsing to open your saved, editable albums.')}</p>`
-          : '') +
-          (facets.length
-            ? `<div class="library-cards-grid">${facets.map((facet) => facetCard(activeKind, facet)).join('')}</div>`
-            : `<div class="empty-state"><p>${ui.t('library.no_metadata', 'No matching metadata found.')}</p></div>`),
-        true,
-        page.total || 0,
-        Boolean(page.has_more)
-      );
-    }
-    ui.refreshIcons(container);
-  } catch (error) {
-    if (!isCurrent() || request !== libraryRequest) return;
-    const cached = await offlineStore.getLibrarySnapshot('playlists');
-    if (!isCurrent() || request !== libraryRequest) return;
-    if (browsingCollections && cached?.length) {
-      container.innerHTML =
-        `<p role="status">${ui.t('library.cached', 'Showing saved collections. The server could not be reached.')}</p>` +
-        savedLibraryContent(cached);
       ui.refreshIcons(container);
-    } else {
-      container.innerHTML = `<div class="empty-state glass-panel"><p>${ui.t('library.load_failed', 'Failed to load your library.')}</p></div>`;
+    } catch (error) {
+      if (!isCurrent()) return;
+      state.setCurrentViewList([]);
+      container.innerHTML = shell(
+        `<div class="empty-state glass-panel" role="alert"><p>${ui.t('library.load_failed', 'Failed to load your library.')}</p></div>`
+      );
+      ui.refreshIcons(container);
+      console.error('[LIBRARY]', error);
     }
-    console.error('[LIBRARY]', error);
-  }
+  });
 }
 
 export function setLibraryLayout(layout) {
@@ -318,30 +319,36 @@ export async function previousLibraryPage() {
 export async function openLibraryFacet(key, value, albumArtist = '', offset = 0) {
   const container = document.getElementById('view-container');
   if (!container) return;
-  const request = ++libraryRequest;
-  const isCurrent = state.viewGuard();
-  try {
-    const filters = { [key]: value, limit: facetLimit, offset, sort: key === 'album' ? 'album' : 'artist' };
-    if (key === 'album' && albumArtist) filters.artist = albumArtist;
-    const page = await api.fetchLibraryTracks(filters);
-    if (!isCurrent() || request !== libraryRequest) return;
-    const tracks = page.items || [];
-    state.setCurrentViewList(tracks);
-    const facetAction = `openLibraryFacet('${ui.escJs(key)}', '${ui.escJs(value)}', '${ui.escJs(albumArtist)}',`;
-    container.innerHTML = `
-      <section class="library-shell">
-        <button class="library-back" onclick="switchLibraryKind('${key === 'artist' ? 'artists' : key === 'album' ? 'albums' : 'genres'}')"><i data-lucide="arrow-left"></i> ${ui.t('library.sidebar_title', 'Library')}</button>
-        <h1 class="library-title">${ui.escHtml(value)}</h1>
-        ${albumArtist ? `<p class="library-facet-count">${ui.escHtml(albumArtist)}</p>` : ''}
-        <p class="library-facet-count">${page.total || tracks.length} ${ui.t('common.songs', 'songs')}</p>
-        ${trackList(tracks)}
-        <div class="library-pagination"><button class="btn-secondary" onclick="${facetAction} ${Math.max(0, offset - facetLimit)})"${offset ? '' : ' disabled'}>${ui.t('common.previous', 'Previous')}</button><span>${ui.t('common.pagination', 'Showing {start}–{end} of {total}', { start: page.total ? offset + 1 : 0, end: offset + tracks.length, total: page.total || 0 })}</span><button class="btn-secondary" onclick="${facetAction} ${offset + facetLimit})"${page.has_more ? '' : ' disabled'}>${ui.t('common.next', 'Next')}</button></div>
-      </section>`;
-    ui.refreshIcons(container);
-  } catch (error) {
-    if (!isCurrent() || request !== libraryRequest) return;
-    ui.showToast(error.message, 'error');
-  }
+  await runLibraryRequest(async (options, isCurrent) => {
+    try {
+      const filters = { [key]: value, limit: facetLimit, offset, sort: key === 'album' ? 'album' : 'artist' };
+      if (key === 'album' && albumArtist) filters.artist = albumArtist;
+      const snapshot = `library-facet:${JSON.stringify([key, value, albumArtist, offset])}`;
+      const page = await readLibraryData(
+        snapshot,
+        () => api.fetchLibraryTracks(filters, options),
+        emptyPage,
+        isCurrent
+      );
+      if (!isCurrent()) return;
+      const tracks = page.items || [];
+      state.setCurrentViewList(tracks);
+      const facetAction = `openLibraryFacet('${ui.escJs(key)}', '${ui.escJs(value)}', '${ui.escJs(albumArtist)}',`;
+      container.innerHTML = `
+        <section class="library-shell">
+          <button class="library-back" onclick="switchLibraryKind('${key === 'artist' ? 'artists' : key === 'album' ? 'albums' : 'genres'}')"><i data-lucide="arrow-left"></i> ${ui.t('library.sidebar_title', 'Library')}</button>
+          <h1 class="library-title">${ui.escHtml(value)}</h1>
+          ${albumArtist ? `<p class="library-facet-count">${ui.escHtml(albumArtist)}</p>` : ''}
+          <p class="library-facet-count">${page.total || tracks.length} ${ui.t('common.songs', 'songs')}</p>
+          ${trackList(tracks)}
+          <div class="library-pagination"><button class="btn-secondary" onclick="${facetAction} ${Math.max(0, offset - facetLimit)})"${offset ? '' : ' disabled'}>${ui.t('common.previous', 'Previous')}</button><span>${ui.t('common.pagination', 'Showing {start}–{end} of {total}', { start: page.total ? offset + 1 : 0, end: offset + tracks.length, total: page.total || 0 })}</span><button class="btn-secondary" onclick="${facetAction} ${offset + facetLimit})"${page.has_more ? '' : ' disabled'}>${ui.t('common.next', 'Next')}</button></div>
+        </section>`;
+      ui.refreshIcons(container);
+    } catch (error) {
+      if (!isCurrent()) return;
+      ui.showToast(error.message, 'error');
+    }
+  });
 }
 
 export function showCreateSmartPlaylistModal() {

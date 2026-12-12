@@ -267,13 +267,13 @@ self.addEventListener('fetch', (event) => {
         // Not cached yet: fetch, cache, and return
         return fetch(request)
           .then((res) => {
-            if (!res.ok) return res;
-            const cacheResponse = res.clone();
-            return caches
-              .open(CACHE)
-              .then((cache) => cache.put(request, cacheResponse))
-              .catch(() => {})
-              .then(() => res);
+            if (res.ok && res.status !== 206) {
+              const cacheResponse = res.clone();
+              event.waitUntil(
+                caches.open(CACHE).then((cache) => cache.put(request, cacheResponse)).catch(() => {})
+              );
+            }
+            return res;
           })
           .catch(async (error) => {
             // Installation precaches canonical URLs; templates request ?v=.

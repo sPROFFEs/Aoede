@@ -210,9 +210,13 @@ function _pushSpaHistory(view, param = null, replace = false) {
 }
 
 export let navigationVersion = 0;
+let homeController;
 
 export async function loadView(view, param = null, options = {}) {
   const version = ++navigationVersion;
+  homeController?.abort();
+  if (view !== 'search') search.cancelSearch();
+  if (view !== 'library') library.cancelLibraryRequest();
   const isCurrent = () => version === navigationVersion;
   if (view === 'settings_admin') {
     window.location.assign('/admin/');
@@ -275,7 +279,7 @@ export async function loadView(view, param = null, options = {}) {
       await renderMix(container, param);
       if (isCurrent()) await trackRecentMix(param);
     } else if (view === 'wrapped') await renderWrapped(container, param);
-    else if (view === 'search') renderSearch(container);
+    else if (view === 'search') renderSearch(container, options.debounceSearch);
     else if (view === 'public') await playlists.renderPublicPlaylists(container);
     else if (view === 'discover_radios') await radio.renderRadio(container);
     else if (view === 'discovery') await renderDiscovery(container);
@@ -529,7 +533,8 @@ function refreshHomeQuickPicks() {
 export async function renderHome(container, isCurrent = () => true) {
   if (!isCurrent()) return;
   state.setCurrentViewList([]);
-  const controller = new AbortController();
+  homeController?.abort();
+  const controller = (homeController = new AbortController());
   const timer = setTimeout(() => controller.abort(), 8000);
   if (!container.querySelector('[data-home-root]')) {
     const username = ui.escHtml(window.USER_DATA?.username || 'User');
@@ -566,18 +571,21 @@ export async function renderHome(container, isCurrent = () => true) {
           'mixes',
           mixes.length ? homeShelf(ui.t('home.your_mixes', 'Your Mixes'), mixes.map(createMixCard).join('')) : ''
         );
+      const paintStoredShelves = cachedHome.then((cached) => {
+        const unpainted = (key, name) =>
+          !(key in fresh) && !renderedMarkup.has(container.querySelector(`[data-home-section="${name}"]`));
+        if (unpainted('sections', 'recommendations') && Array.isArray(cached?.sections))
+          renderSections(cached.sections);
+        if (unpainted('mixes', 'mixes') && Array.isArray(cached?.mixes)) renderMixes(cached.mixes);
+      });
       const saveShelf = async (key, request, render) => {
-        try {
-          const items = await request;
-          if (!Array.isArray(items)) throw new Error('Invalid home shelf');
-          render(items);
-          fresh[key] = items;
-        } catch {
-          const cached = await cachedHome;
-          if (Array.isArray(cached?.[key])) render(cached[key]);
-        }
+        const items = await request;
+        if (!Array.isArray(items) || !isCurrent()) return;
+        render(items);
+        fresh[key] = items;
       };
       await Promise.allSettled([
+        paintStoredShelves,
         saveShelf('sections', api.fetchRecommendations(options), renderSections),
         saveShelf('mixes', api.fetchMixes(options), renderMixes),
         api.fetchWrapped(currentYear, { ...options, summary: false, strict: true }).then(
@@ -611,6 +619,7 @@ export async function renderHome(container, isCurrent = () => true) {
     paintCached(cached);
   } finally {
     clearTimeout(timer);
+    if (homeController === controller) homeController = null;
     if (isCurrent()) container.removeAttribute('aria-busy');
   }
 
@@ -828,7 +837,7 @@ export async function renderWrapped(container, yearParam = null, isCurrent = sta
 // === SEARCH VIEW ===
 // Both search inputs feed the same query and debounce pipeline.
 
-export function renderSearch(container) {
+export function renderSearch(container, debounce = false) {
   const seedQuery = (document.getElementById('topbar-search-input')?.value || '').trim();
   container.innerHTML = `
       <section class="search-shell">
@@ -864,7 +873,8 @@ export function renderSearch(container) {
     chip.setAttribute('aria-pressed', String(active));
   });
   ui.refreshIcons(container);
-  search.executeSearch(seedQuery);
+  if (debounce && seedQuery) search.handleSearch(seedQuery);
+  else search.executeSearch(seedQuery);
 }
 
 export async function renderMix(container, mixKey, isCurrent = state.viewGuard()) {
@@ -1232,7 +1242,7 @@ export function closeTrackActionsSheet() {
 }
 
 export function showTrackActionsSheet(encodedData, playlistId) {
-  closeTrackActionsSheet();
+  document.getElementById('track-actions-sheet')?.remove();
 
   const item = JSON.parse(decodeURIComponent(atob(encodedData)));
   const isLiked = state.userFavorites.has(item.db_id || item.id);
@@ -1346,7 +1356,7 @@ export function showTrackActionsSheet(encodedData, playlistId) {
   document.body.appendChild(sheet);
   // Trigger enter animation on next paint
   requestAnimationFrame(() => requestAnimationFrame(() => sheet.classList.add('open')));
-  if (window.lucide) lucide.createIcons();
+  ui.refreshIcons(sheet);
 }
 
 // === DESKTOP RIGHT-CLICK CONTEXT MENU ===
@@ -1381,6 +1391,7 @@ function _ctxMenuScrollGuard(e) {
 
 export function showContextMenu(encodedData, playlistId, x, y) {
   closeContextMenu();
+  document.getElementById('track-context-menu')?.remove();
 
   const item = JSON.parse(decodeURIComponent(atob(encodedData)));
   const isLiked = state.userFavorites.has(item.db_id || item.id);
@@ -1457,19 +1468,12 @@ export function showContextMenu(encodedData, playlistId, x, y) {
 
   // Position: clamp to viewport so the menu never overflows the edge.
   requestAnimationFrame(() => {
-    const rect = menu.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    let left = x;
-    let top = y;
-    if (left + rect.width > vw - 8) left = Math.max(8, vw - rect.width - 8);
-    if (top + rect.height > vh - 8) top = Math.max(8, vh - rect.height - 8);
-    menu.style.left = left + 'px';
-    menu.style.top = top + 'px';
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`;
     menu.classList.add('open');
   });
 
-  if (window.lucide) lucide.createIcons();
+  ui.refreshIcons(menu);
 
   // Close on outside click, scroll, or resize.
   document.addEventListener('click', _ctxMenuOutsideClick, true);
@@ -1492,7 +1496,7 @@ export function initContextMenu() {
 /** Dispatcher: opens the context menu on desktop (≥769px) or the
  * bottom sheet on mobile. Called by the three-dots button onclick. */
 export function openTrackMenu(encodedData, playlistId, anchorEl) {
-  if (window.innerWidth <= 768) {
+  if (window.matchMedia('(max-width: 768px), (max-height: 500px) and (pointer: coarse)').matches) {
     showTrackActionsSheet(encodedData, playlistId);
   } else if (anchorEl) {
     const r = anchorEl.getBoundingClientRect();
@@ -1671,13 +1675,19 @@ export async function refreshRecentActivity(options = {}) {
     const res = await fetch(`${state.API}/recent-activity`, options);
     if (!res.ok) return;
     const data = await res.json();
-    state.setRecentPlaylists(Array.isArray(data.playlists) ? data.playlists : []);
-    state.setRecentRadios(Array.isArray(data.radios) ? data.radios : []);
-    state.setRecentMixes(Array.isArray(data.mixes) ? data.mixes : []);
-    renderSidebarRecents();
+    if (!data || !Array.isArray(data.playlists)) return;
+    applyRecentActivity(data);
+    offlineStore.saveLibrarySnapshot('recent_activity', data);
   } catch (e) {
-    console.error('Failed to refresh recent activity:', e);
+    if (!options.signal?.aborted) console.error('Failed to refresh recent activity:', e);
   }
+}
+
+function applyRecentActivity(data) {
+  state.setRecentPlaylists(Array.isArray(data.playlists) ? data.playlists : []);
+  state.setRecentRadios(Array.isArray(data.radios) ? data.radios : []);
+  state.setRecentMixes(Array.isArray(data.mixes) ? data.mixes : []);
+  renderSidebarRecents();
 }
 
 export async function trackRecentPlaylist(playlistId) {
@@ -1722,71 +1732,52 @@ export async function trackRecentMix(mixKey) {
 
 // === LOAD USER DATA ===
 
-export async function loadUserData() {
-  try {
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
-      // CRITICAL PATH: only favorites + playlists block first paint. The
-      // sidebar's "Recent" section is not visible above the fold on mobile
-      // and is harmless if it populates a few hundred ms later — defer it.
-      const [favsRes, playlistsRes] = await Promise.all([
-        fetch(`${state.API}/favorites`),
-        fetch(`${state.API}/playlists`)
-      ]);
-      const favs = await favsRes.json();
-      const pls = await playlistsRes.json();
+let userDataRequest;
 
-      state.setUserFavorites(new Set(favs.map((f) => f.id)));
-      state.setUserPlaylists(pls);
+export function loadUserData() {
+  return (userDataRequest ??= refreshUserData().finally(() => (userDataRequest = null)));
+}
 
-      offlineStore.saveLibrarySnapshot('favorites', favs);
-      offlineStore.saveLibrarySnapshot('playlists', pls);
-
-      sync.setSyncHandlers({
-        renderSidebarPlaylists,
-        refreshRecentActivity
-      });
-      sync.startHeartbeatSync();
-
-      // Lazy: kick recent-activity off after the boot promise resolves so it
-      // doesn't compete with the home view's own /api/* fan-out.
-      setTimeout(() => {
-        fetch(`${state.API}/recent-activity`)
-          .then((r) => (r.ok ? r.json() : { playlists: [], radios: [] }))
-          .then((recents) => {
-            state.setRecentPlaylists(Array.isArray(recents.playlists) ? recents.playlists : []);
-            state.setRecentRadios(Array.isArray(recents.radios) ? recents.radios : []);
-            state.setRecentMixes(Array.isArray(recents.mixes) ? recents.mixes : []);
-            offlineStore.saveLibrarySnapshot('recent_activity', recents);
-            renderSidebarRecents();
-          })
-          .catch((e) => console.error('Recent activity (deferred) failed:', e));
-      }, 0);
-    } else {
-      const [favs, pls, recents] = await Promise.all([
-        offlineStore.getLibrarySnapshot('favorites'),
-        offlineStore.getLibrarySnapshot('playlists'),
-        offlineStore.getLibrarySnapshot('recent_activity')
-      ]);
-
-      if (favs && Array.isArray(favs)) state.setUserFavorites(new Set(favs.map((f) => f.id)));
-      if (pls && Array.isArray(pls)) state.setUserPlaylists(pls);
-      if (recents) {
-        state.setRecentPlaylists(Array.isArray(recents.playlists) ? recents.playlists : []);
-        state.setRecentRadios(Array.isArray(recents.radios) ? recents.radios : []);
-        state.setRecentMixes(Array.isArray(recents.mixes) ? recents.mixes : []);
+async function refreshUserData() {
+  const online = typeof navigator !== 'undefined' && navigator.onLine && !window.AOEDE_NATIVE_OFFLINE;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  async function loadList(key, apply) {
+    if (online) {
+      try {
+        const response = await fetch(`${state.API}/${key}`, { signal: controller.signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        if (!Array.isArray(data)) throw new Error('Invalid library response');
+        apply(data);
+        void offlineStore.saveLibrarySnapshot(key, data);
+        return true;
+      } catch {
+        // A tunnel or service can be unavailable while navigator.onLine is true.
       }
-      renderSidebarPlaylists();
-      renderSidebarRecents();
     }
-  } catch (e) {
-    console.error('Failed to load user data:', e);
-    const [favs, pls] = await Promise.all([
-      offlineStore.getLibrarySnapshot('favorites'),
-      offlineStore.getLibrarySnapshot('playlists')
+    const cached = await offlineStore.getLibrarySnapshot(key).catch(() => null);
+    if (Array.isArray(cached)) apply(cached);
+    return false;
+  }
+  try {
+    const [favoritesFresh, playlistsFresh] = await Promise.all([
+      loadList('favorites', (items) => state.setUserFavorites(new Set(items.map((item) => item.id)))),
+      loadList('playlists', (items) => {
+        state.setUserPlaylists(items);
+        renderSidebarPlaylists();
+      })
     ]);
-    if (favs && Array.isArray(favs)) state.setUserFavorites(new Set(favs.map((f) => f.id)));
-    if (pls && Array.isArray(pls)) state.setUserPlaylists(pls);
-    renderSidebarPlaylists();
+    const recent = await offlineStore.getLibrarySnapshot('recent_activity').catch(() => null);
+    if (recent) applyRecentActivity(recent);
+    sync.setSyncHandlers({ renderSidebarPlaylists, refreshRecentActivity });
+    if (!favoritesFresh || !playlistsFresh) sync.markUserDataStale();
+    if (online) {
+      sync.startHeartbeatSync();
+      if (!controller.signal.aborted) await refreshRecentActivity({ signal: controller.signal });
+    }
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -2401,21 +2392,17 @@ export async function startSmartRadio(artist, title) {
 export async function renderOfflineDownloads(container, activeTab = 'all', isCurrent = state.viewGuard()) {
   let allTracks = [];
   let offlinePlaylists = [];
-  let offlineSingles = [];
   let storage = { bytesUsed: 0, trackCount: 0 };
 
-  try {
-    [allTracks, offlinePlaylists, offlineSingles, storage] = await Promise.all([
-      offlineStore.listOfflineTracks(),
-      offlineStore.listOfflinePlaylists(),
-      offlineStore.listOfflineSingles(),
-      offlineStore.getStorageUsage()
-    ]);
-  } catch (e) {
-    console.error('[OFFLINE] Load error:', e);
-  }
+  [allTracks, offlinePlaylists] = await Promise.all([
+    offlineStore.listOfflineTracks().catch(() => []),
+    offlineStore.listOfflinePlaylists().catch(() => [])
+  ]);
+  if (!isCurrent()) return;
+  storage = await offlineStore.getStorageUsage(allTracks);
 
   if (!isCurrent()) return;
+  const offlineSingles = allTracks.filter((track) => track.is_single);
   let displayTracks = allTracks;
   if (activeTab === 'singles') displayTracks = offlineSingles;
   state.setCurrentViewList(displayTracks);

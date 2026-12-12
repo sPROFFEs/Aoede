@@ -2,7 +2,7 @@
 
 Aoede Desktop is a lightweight wrapper for your server's web interface. Choose a server on first launch, then sign in with your Aoede account. The server supplies the interface, themes and music; the wrapper provides the application window.
 
-Desktop 1.2.10 uses the new silver A/waveform artwork in the window icon, macOS application bundle/Dock and Windows executable/shortcuts. Canvas dimensions and existing visual bounds are preserved. All icon variants derive from `branding/aoede.png`; see the [branding generation instructions](THEMES.md).
+Desktop 1.2.11 accepts server addresses with a hostname and custom port, such as `aoede.example.com:8443`. Enter the full URL for a local server that uses HTTP. All icon variants derive from `branding/aoede.png`. See the [branding generation instructions](THEMES.md).
 
 ## Choose a download
 

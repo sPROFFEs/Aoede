@@ -11,7 +11,17 @@ import * as collections from './collections.js';
 // flips to a terminal state — even while the downloads modal is closed
 // (polling keeps running while any job is active).
 const activeJobTracker = new Map();
+const panelMarkup = new WeakMap();
 let collectionFilter = null;
+let responsesRequest;
+let badgeRequest;
+
+function paintPanel(container, markup) {
+  if (panelMarkup.get(container) === markup) return;
+  container.innerHTML = markup;
+  panelMarkup.set(container, markup);
+  ui.refreshIcons(container);
+}
 
 function notifyFinishedJobs(jobs) {
   for (const j of jobs) {
@@ -156,7 +166,13 @@ export function ensureDownloadPolling() {
   if (!state.downloadPolling) {
     state.setDownloadPolling(
       setInterval(() => {
-        if (!state.jobsRefreshController) refreshJobs();
+        if (document.visibilityState === 'hidden' || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+        if (isDeleteResponsesModalOpen()) refreshDeleteResponses();
+        if (
+          !state.jobsRefreshController &&
+          (!isDeleteResponsesModalOpen() || isDownloadsModalOpen() || activeJobTracker.size)
+        )
+          refreshJobs();
       }, 3000)
     );
   }
@@ -173,12 +189,21 @@ export function initDownloadHud() {
   // One-time badge refresh on boot — do NOT start perpetual polling here.
   // Polling is started when the modal opens or a download is queued, and
   // auto-stops once there are no active jobs and the modal is closed.
-  refreshJobs();
+  void refreshDeleteResponsesBadge();
+  void refreshJobs();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    void refreshDeleteResponsesBadge();
+    if (state.downloadPolling && !state.jobsRefreshController) void refreshJobs();
+  });
 }
 
 async function refreshDeleteResponsesBadge() {
+  if (badgeRequest) return;
+  const controller = (badgeRequest = new AbortController());
+  const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    const res = await fetch(`${state.API}/tracks/delete-requests/unseen-count`);
+    const res = await fetch(`${state.API}/tracks/delete-requests/unseen-count`, { signal: controller.signal });
     if (!res.ok) return;
     const payload = await res.json();
     const unseen = Number(payload.unseen_count || 0);
@@ -192,6 +217,9 @@ async function refreshDeleteResponsesBadge() {
     }
   } catch (e) {
     // Silent by design: this badge is secondary UI.
+  } finally {
+    clearTimeout(timer);
+    badgeRequest = null;
   }
 }
 
@@ -213,7 +241,7 @@ export function closeDownloadsModal() {
   collectionFilter = null;
   const modal = document.getElementById('downloads-modal');
   if (modal) modal.classList.add('hidden');
-  if (!activeJobTracker.size) stopDownloadPolling();
+  if (!activeJobTracker.size && !isDeleteResponsesModalOpen()) stopDownloadPolling();
 }
 
 export async function openDeleteResponsesModal() {
@@ -228,6 +256,9 @@ export async function openDeleteResponsesModal() {
 export function closeDeleteResponsesModal() {
   const modal = document.getElementById('delete-responses-modal');
   if (modal) modal.classList.add('hidden');
+  responsesRequest?.abort();
+  void refreshDeleteResponsesBadge();
+  if (!activeJobTracker.size && !isDownloadsModalOpen()) stopDownloadPolling();
 }
 
 async function acknowledgeDeleteResponses() {
@@ -240,32 +271,39 @@ async function acknowledgeDeleteResponses() {
 
 export async function refreshDeleteResponses() {
   const container = document.getElementById('delete-responses-list');
-  if (!container || !isDeleteResponsesModalOpen()) return;
+  if (!container || !isDeleteResponsesModalOpen() || responsesRequest) return;
+  const controller = (responsesRequest = new AbortController());
+  const timer = setTimeout(() => controller.abort(), 12000);
 
   try {
-    const res = await fetch(`${state.API}/tracks/delete-requests/mine`);
+    const res = await fetch(`${state.API}/tracks/delete-requests/mine`, { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const payload = await res.json();
+    if (controller.signal.aborted || !isDeleteResponsesModalOpen()) return;
     const items = Array.isArray(payload.items) ? payload.items : [];
     if (!items.length) {
-      container.innerHTML =
-        '<p style="text-align:center; color: var(--text-sub, #999); margin-top:20px;">No delete requests yet.</p>';
+      paintPanel(
+        container,
+        '<p style="text-align:center; color: var(--text-sub, #999); margin-top:20px;">No delete requests yet.</p>'
+      );
       return;
     }
 
-    container.innerHTML = items
-      .map((item) => {
-        const status = formatDeleteStatus(item.status);
-        const reviewText =
-          status.badge === 'pending'
-            ? 'Waiting for admin review.'
-            : item.review_note
-              ? ui.escHtml(item.review_note)
-              : status.badge === 'finished'
-                ? 'The track was removed from library.'
-                : 'Request rejected.';
+    paintPanel(
+      container,
+      items
+        .map((item) => {
+          const status = formatDeleteStatus(item.status);
+          const reviewText =
+            status.badge === 'pending'
+              ? 'Waiting for admin review.'
+              : item.review_note
+                ? ui.escHtml(item.review_note)
+                : status.badge === 'finished'
+                  ? 'The track was removed from library.'
+                  : 'Request rejected.';
 
-        return `
+          return `
           <div class="job-item">
               <div class="job-header">
                   <div>
@@ -294,12 +332,19 @@ export async function refreshDeleteResponses() {
                   <span>${status.badge === 'pending' ? 'Pending' : `Reviewed: ${formatDeleteDate(item.reviewed_at)}`}</span>
               </div>
           </div>`;
-      })
-      .join('');
-    lucide.createIcons();
+        })
+        .join('')
+    );
   } catch (e) {
-    container.innerHTML =
-      '<p style="text-align:center; color: #ff9d9d; margin-top:20px;">Could not load request responses.</p>';
+    if (isDeleteResponsesModalOpen()) {
+      paintPanel(
+        container,
+        '<p style="text-align:center; color: #ff9d9d; margin-top:20px;">Could not load request responses.</p>'
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+    if (responsesRequest === controller) responsesRequest = null;
   }
 }
 
@@ -319,9 +364,6 @@ export async function refreshJobs() {
   const timeout = setTimeout(() => controller.abort(), 20000);
 
   try {
-    refreshDeleteResponsesBadge();
-    if (isDeleteResponsesModalOpen()) refreshDeleteResponses();
-
     const filter = collectionFilter;
     const [res, filteredResponse] = await Promise.all([
       fetch(`${state.API}/jobs`, { signal: controller.signal }),
@@ -345,7 +387,7 @@ export async function refreshJobs() {
           res.status === 401
             ? 'Your session expired. Reload the page to log in.'
             : `Could not load downloads (HTTP ${res.status}).`;
-        container.innerHTML = `<p style="text-align:center; color: #ff9d9d; margin-top:20px;">${ui.escHtml(msg)}</p>`;
+        paintPanel(container, `<p style="text-align:center; color: #ff9d9d; margin-top:20px;">${ui.escHtml(msg)}</p>`);
       }
       return;
     }
@@ -375,9 +417,8 @@ export async function refreshJobs() {
     // Auto-stop polling: no reason to keep ticking when there are no active
     // jobs and the modal is not visible.  Polling restarts automatically when
     // the modal opens or a new download is queued.
-    if (activeCount === 0 && !isDownloadsModalOpen()) {
-      stopDownloadPolling();
-    }
+    if (activeCount > 0) ensureDownloadPolling();
+    else if (!isDownloadsModalOpen() && !isDeleteResponsesModalOpen()) stopDownloadPolling();
 
     if (!container) return;
     if (!isDownloadsModalOpen()) return;
@@ -390,27 +431,28 @@ export async function refreshJobs() {
     }
 
     if (!jobs.length) {
-      container.innerHTML = '<p style="text-align:center; color: #666; margin-top:20px;">No downloads yet.</p>';
+      paintPanel(container, '<p style="text-align:center; color: #666; margin-top:20px;">No downloads yet.</p>');
       return;
     }
 
-    container.innerHTML =
+    paintPanel(
+      container,
       (filter === null
         ? ''
         : '<p>Showing this collection · <button class="btn-secondary" onclick="openDownloadsModal()">All downloads</button></p>') +
-      jobs
-        .map((j) => {
-          const uiState = getJobUiState(j);
-          const statusIcon = uiState.icon;
-          const isSpinning = uiState.active ? 'style="animation: spin 2s linear infinite;"' : '';
-          const detail = ui.escHtml(j.error || j.detail || j.filename || j.url || '');
-          const title = ui.escHtml(
-            j.resolved_track_title || j.resolved_title || j.track_title || j.filename || j.url || 'Untitled download'
-          );
-          const source = ui.escHtml(formatSourceLabel(j.source));
-          const resolutionLines = buildDownloadResolutionLines(j);
+        jobs
+          .map((j) => {
+            const uiState = getJobUiState(j);
+            const statusIcon = uiState.icon;
+            const isSpinning = uiState.active ? 'style="animation: spin 2s linear infinite;"' : '';
+            const detail = ui.escHtml(j.error || j.detail || j.filename || j.url || '');
+            const title = ui.escHtml(
+              j.resolved_track_title || j.resolved_title || j.track_title || j.filename || j.url || 'Untitled download'
+            );
+            const source = ui.escHtml(formatSourceLabel(j.source));
+            const resolutionLines = buildDownloadResolutionLines(j);
 
-          return `
+            return `
             <div class="job-item">
                 <div class="job-header">
                     <div>
@@ -443,15 +485,18 @@ export async function refreshJobs() {
                     <span>${new Date(j.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                 </div>
             </div>`;
-        })
-        .join('');
-    if (window.lucide?.createIcons) lucide.createIcons();
+          })
+          .join('')
+    );
   } catch (e) {
     if (e.name === 'AbortError' || controller.signal.aborted || state.jobsRefreshController !== controller) return;
     console.error('Refresh jobs failed:', e);
     const container = document.getElementById('jobs-list');
     if (container && isDownloadsModalOpen()) {
-      container.innerHTML = `<p role="status" class="modal-subtitle">${ui.escHtml(e.message || 'Could not connect to downloads. Retrying…')}</p>`;
+      paintPanel(
+        container,
+        `<p role="status" class="modal-subtitle">${ui.escHtml(e.message || 'Could not connect to downloads. Retrying…')}</p>`
+      );
     }
   } finally {
     clearTimeout(timeout);

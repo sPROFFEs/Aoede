@@ -840,7 +840,7 @@ async def gateway(username: str, path: str, request: Request, db: Session = Depe
 
     # 3. IP CACHÉ
     try:
-        target_ip = manager.get_or_spawn_container(username)
+        target_ip = await manager.get_or_spawn_container_async(username)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 

@@ -10,6 +10,7 @@ import * as appearance from './appearance.js';
 
 const HEARTBEAT_MS = 30000;
 let syncController = null;
+let userDataStale = false;
 let handlers = {
   renderSidebarPlaylists: null,
   refreshRecentActivity: null
@@ -20,15 +21,14 @@ export function setSyncHandlers(nextHandlers = {}) {
 }
 
 export function startHeartbeatSync() {
-  if (state.heartbeatInterval) {
-    clearInterval(state.heartbeatInterval);
-    state.setHeartbeatInterval(null);
-  }
-
   if (document.visibilityState === 'hidden') return;
 
-  state.setHeartbeatInterval(setInterval(checkSyncState, HEARTBEAT_MS));
+  if (!state.heartbeatInterval) state.setHeartbeatInterval(setInterval(checkSyncState, HEARTBEAT_MS));
   checkSyncState();
+}
+
+export function markUserDataStale() {
+  userDataStale = true;
 }
 
 export function stopHeartbeatSync() {
@@ -88,7 +88,7 @@ export async function checkSyncState() {
     const syncState = await res.json();
     appearance.syncTheme(syncState, appearanceGeneration);
 
-    if (state.lastSyncVersion !== null && syncState.version !== state.lastSyncVersion) {
+    if (userDataStale || (state.lastSyncVersion !== null && syncState.version !== state.lastSyncVersion)) {
       // Do not replace a collaborator's in-progress form or drag gesture.
       if (document.querySelector('#modal-container .modal, .track-row.dragging')) return;
       console.log('[SYNC] State changed, updating...');
@@ -99,6 +99,7 @@ export async function checkSyncState() {
       if (!Array.isArray(playlists)) return;
       state.setUserFavorites(new Set(syncState.fav_ids));
       state.setUserPlaylists(playlists);
+      userDataStale = false;
       offlineStore.saveLibrarySnapshot('playlists', playlists);
       if (handlers.renderSidebarPlaylists) handlers.renderSidebarPlaylists();
       else if (window.renderSidebarPlaylists) window.renderSidebarPlaylists();

@@ -1,11 +1,11 @@
-import { escHtml } from './ui.js';
+import { escHtml, refreshIcons } from './ui.js';
 
 export function initSystemMonitor(root = document) {
   const monitor = root.querySelector('.system-monitor');
   if (!monitor || monitor.dataset.initialized === 'true') return;
   monitor.dataset.initialized = 'true';
 
-  const cpuValue = root.getElementById ? root.getElementById('cpu-value') : document.getElementById('cpu-value');
+  const cpuValue = document.getElementById('cpu-value');
   const cpuBar = document.getElementById('cpu-bar');
   const ramValue = document.getElementById('ram-value');
   const ramSub = document.getElementById('ram-sub');
@@ -33,35 +33,46 @@ export function initSystemMonitor(root = document) {
   const userStatisticsNext = document.getElementById('user-statistics-next');
   const userStatisticsPage = document.getElementById('user-statistics-page');
   let pendingForm = null;
+  let confirmTrigger = null;
   let statsTimer = null;
+  let statsController = null;
   let userStatisticsTimer = null;
   let userStatisticsController = null;
+  let stopped = false;
   let userStatisticsOffset = 0;
   const userStatisticsLimit = 25;
+  const isVisible = (node) => node && !node.closest('[data-settings-panel]')?.hidden;
 
   function stopPolling() {
+    stopped = true;
     if (statsTimer) clearInterval(statsTimer);
     if (userStatisticsTimer) clearInterval(userStatisticsTimer);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('online', handleVisibilityChange);
     statsTimer = null;
     userStatisticsTimer = null;
+    statsController?.abort();
     userStatisticsController?.abort();
     userStatisticsController = null;
   }
 
   async function refreshStats() {
-    if (!document.body.contains(monitor)) {
+    if (!monitor.isConnected) {
       stopPolling();
       return;
     }
-    if (cpuValue?.closest('[data-settings-panel]')?.hidden) return;
+    if (document.hidden || !navigator.onLine || statsController || !isVisible(cpuValue)) return;
+    const controller = new AbortController();
+    statsController = controller;
+    const timeout = setTimeout(() => controller.abort(), 12000);
     try {
-      const res = await fetch('/admin/api/system-stats', { credentials: 'same-origin' });
+      const res = await fetch('/admin/api/system-stats', { credentials: 'same-origin', signal: controller.signal });
+      if (res.status === 401 || res.status === 403) stopPolling();
       if (!res.ok) return;
       const data = await res.json();
       if (data.error) return;
 
-      if (cpuValue) cpuValue.textContent = data.cpu_usage;
+      cpuValue.textContent = data.cpu_usage;
       if (cpuBar) cpuBar.style.width = `${data.cpu_usage}%`;
       if (ramValue) ramValue.textContent = data.ram.percent;
       if (ramSub) ramSub.textContent = `${data.ram.used_gb}GB / ${data.ram.total_gb}GB`;
@@ -72,8 +83,10 @@ export function initSystemMonitor(root = document) {
         poolBar.style.width = `${data.pool.percent}%`;
         poolBar.style.background = data.pool.percent > 90 ? 'var(--monitor-red)' : 'var(--monitor-blue)';
       }
-    } catch (_error) {
-      // Ignore transient polling failures.
+    } catch {
+    } finally {
+      clearTimeout(timeout);
+      statsController = null;
     }
   }
 
@@ -149,10 +162,18 @@ export function initSystemMonitor(root = document) {
   }
 
   async function refreshUserStatistics(force = false) {
-    if (!userStatisticsBody || document.hidden || (!force && !document.body.contains(monitor))) return;
-    if (!force && userStatisticsBody.closest('[data-settings-panel]')?.hidden) return;
+    if (
+      stopped ||
+      document.hidden ||
+      !navigator.onLine ||
+      !monitor.isConnected ||
+      !isVisible(userStatisticsBody) ||
+      (!force && userStatisticsController)
+    )
+      return;
     userStatisticsController?.abort();
     const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(new Error('Statistics request timed out.')), 12000);
     userStatisticsController = controller;
     if (userStatisticsRefresh) userStatisticsRefresh.disabled = true;
     if (userStatisticsStatus) userStatisticsStatus.textContent = 'Refreshing user statistics…';
@@ -172,19 +193,24 @@ export function initSystemMonitor(root = document) {
         signal: controller.signal
       });
       if (response.status === 401 || response.status === 403) {
+        if (userStatisticsStatus) {
+          userStatisticsStatus.textContent = 'Admin session expired. Sign in again to refresh statistics.';
+          userStatisticsStatus.classList.add('error');
+        }
         stopPolling();
-        throw new Error('Admin session expired. Sign in again to refresh statistics.');
+        return;
       }
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-      renderUserStatistics(data);
+      if (userStatisticsController === controller) renderUserStatistics(data);
     } catch (error) {
-      if (error.name === 'AbortError') return;
+      if (error.name === 'AbortError' || userStatisticsController !== controller) return;
       if (userStatisticsStatus) {
         userStatisticsStatus.textContent = error.message || 'Unable to load user statistics.';
         userStatisticsStatus.classList.add('error');
       }
     } finally {
+      clearTimeout(timeout);
       if (userStatisticsController === controller) {
         userStatisticsController = null;
         if (userStatisticsRefresh) userStatisticsRefresh.disabled = false;
@@ -193,14 +219,14 @@ export function initSystemMonitor(root = document) {
   }
 
   function handleVisibilityChange() {
-    if (!document.body.contains(monitor)) {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    if (stopped) return;
+    if (!monitor.isConnected) {
       stopPolling();
       return;
     }
     if (!document.hidden) {
       refreshStats();
-      refreshUserStatistics(true);
+      refreshUserStatistics();
     }
   }
 
@@ -209,6 +235,8 @@ export function initSystemMonitor(root = document) {
     confirmBackdrop.classList.remove('show');
     confirmBackdrop.setAttribute('aria-hidden', 'true');
     pendingForm = null;
+    confirmTrigger?.focus();
+    confirmTrigger = null;
   }
 
   function openConfirmModal(form) {
@@ -217,10 +245,12 @@ export function initSystemMonitor(root = document) {
       return;
     }
     pendingForm = form;
+    confirmTrigger = document.activeElement;
     confirmTitle.textContent = form.dataset.title || 'Confirm action';
     confirmMessage.textContent = form.dataset.confirm || 'This action requires confirmation.';
     confirmBackdrop.classList.add('show');
     confirmBackdrop.setAttribute('aria-hidden', 'false');
+    confirmCancel?.focus();
   }
 
   monitor.querySelectorAll('.monitor-form[data-confirm]').forEach((form) => {
@@ -240,7 +270,7 @@ export function initSystemMonitor(root = document) {
     closeConfirmModal();
     form.submit();
   });
-  document.addEventListener('keydown', (event) => {
+  confirmBackdrop?.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && confirmBackdrop?.classList.contains('show')) {
       closeConfirmModal();
     }
@@ -251,7 +281,7 @@ export function initSystemMonitor(root = document) {
     wrappedRegenerateSubmit.disabled = true;
     wrappedRegenerateSubmit.innerHTML =
       '<i data-lucide="loader-2" style="animation: spin 1s linear infinite;"></i><span>Queuing...</span>';
-    if (window.lucide) window.lucide.createIcons();
+    refreshIcons(wrappedRegenerateSubmit);
   });
 
   userStatisticsPeriod?.addEventListener('change', () => {
@@ -271,10 +301,15 @@ export function initSystemMonitor(root = document) {
     userStatisticsOffset += userStatisticsLimit;
     refreshUserStatistics(true);
   });
+  const tabs = monitor.querySelector('.settings-tabbar');
+  for (const event of ['click', 'keydown']) {
+    tabs?.addEventListener(event, () => setTimeout(handleVisibilityChange, 0));
+  }
   document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('online', handleVisibilityChange);
 
   refreshStats();
-  refreshUserStatistics(true);
+  refreshUserStatistics();
   statsTimer = window.setInterval(refreshStats, 10000);
   userStatisticsTimer = window.setInterval(refreshUserStatistics, 30000);
 }

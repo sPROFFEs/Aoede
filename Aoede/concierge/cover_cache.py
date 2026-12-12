@@ -4,15 +4,11 @@ Caches extracted ID3 cover art to disk to avoid repeated extraction.
 """
 
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Optional
 
 # Cache directory
 COVER_CACHE_DIR = Path("/saas-data/cover_cache")
-
-
-def ensure_cache_dir():
-    """Create cache directory if it doesn't exist."""
-    COVER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def get_cached_cover(track_id: int) -> Optional[Path]:
@@ -29,17 +25,26 @@ def cache_cover(track_id: int, data: bytes) -> Path:
     Save cover art to cache.
     Returns the path where it was saved.
     """
-    ensure_cache_dir()
-    path = COVER_CACHE_DIR / f"{track_id}.jpg"
-    path.write_bytes(data)
+    return write_cover(COVER_CACHE_DIR / f"{track_id}.jpg", data)
+
+
+def write_cover(path: Path, data: bytes) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(data)
+            file.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
     return path
 
 
 def delete_cached_cover(track_id: int):
     """Remove cached cover if exists."""
     path = COVER_CACHE_DIR / f"{track_id}.jpg"
-    if path.exists():
-        path.unlink()
+    path.unlink(missing_ok=True)
 
 
 def clear_cover_cache():

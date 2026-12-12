@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 @router.get("/api/sync-state")
-async def get_sync_state(request: Request, db: Session = Depends(get_db)):
+def get_sync_state(request: Request, db: Session = Depends(get_db)):
     """
     Lightweight heartbeat endpoint for UI sync.
     Returns counts and a version hash. Frontend polls this and only

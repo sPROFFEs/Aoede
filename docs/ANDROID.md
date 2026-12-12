@@ -1,12 +1,12 @@
 # Android App
 
-**Android 1.2.17 (47)** connects to **Aoede 1.3.1+** with a native interface and background playback. Enter the backend root URL on first launch, then sign in with your Aoede account. The Android version is independent of the server release number. The expanded Dynamic Island panel follows your Aoede theme.
+**Android 1.2.18 (48)** connects to **Aoede 1.3.1+** with a native interface and background playback. Enter the backend root URL on first launch, then sign in with your Aoede account. The Android version is independent of the server release number. The expanded Dynamic Island panel follows your Aoede theme.
 
 Large manual queues show 40 recordings at a time; tap **Show more** to display the next group. The complete queue remains available for playback. Device downloads display a loading indicator while their local index is read.
 
 ## Install and update
 
-1. Update the Aoede server to 1.3.1, including the downloader image.
+1. Use Aoede Server 1.3.1 or later.
 2. Download [aoede-android.apk](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-android.apk).
 3. Allow installation from your browser/file manager when Android asks; install the APK.
 4. Open Aoede and enter an HTTPS backend address, for example `https://aoede.example.com`.
@@ -78,9 +78,9 @@ Administrators can open a private verification browser from Download Manager. Wa
 
 | File | Purpose |
 |---|---|
-| `aoede-android.apk` | Current signed native client, Android 1.2.8/code 38. |
+| `aoede-android.apk` | Current signed native client, Android 1.2.18 (48). |
 | `aoede-android-source.zip` | Complete Android project, tests, editable compatibility frontend and compiler. |
 | `aoede-android-webview-1.1.22.apk` / `-source.zip` | Previous installed web client backup. |
 | `aoede-android-wrapper-1.0.5.apk` / `-source.zip` | Original remote-wrapper backup. |
 
-Desktop 1.2.10 archives are unchanged. Android backups share the same package identity and cannot be installed alongside the current client. A version downgrade normally requires uninstalling, which removes local app data; prefer the in-app compatibility option when examining old downloads.
+Android backups share the same package identity and cannot be installed alongside the current client. A version downgrade normally requires uninstalling, which removes local app data. Use the in-app compatibility option to access your existing downloads.

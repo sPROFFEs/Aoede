@@ -198,7 +198,7 @@ html[data-theme="vitrine"] .playlist-actions > .btn-icon-pill { color: var(--pri
 /* One source of compact geometry for PWA, mobile browser and the bundled APK. */
 @media (max-width: 768px), (max-height: 500px) and (pointer: coarse) {
     body { --content-gutter: 20px; --mobile-player-height: 56px; --mobile-dock-gap: 8px; }
-    .view-content { padding: 16px var(--content-gutter) var(--mobile-bottom-clearance) !important; scrollbar-gutter: auto; }
+    .view-content { padding: 16px var(--content-gutter) 16px !important; scrollbar-gutter: auto; }
     .home-overview { margin: 0 0 24px !important; padding: 0 !important; }
     .home-tabs { margin-bottom: 20px; }
     .hero-kicker { display: none; }

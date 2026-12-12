@@ -17,7 +17,9 @@ async function loadServer(value) {
   connecting = true;
   try {
     let formatted = value.trim();
-    if (!/^[a-z][a-z\d+.-]*:/i.test(formatted)) formatted = 'https://' + formatted;
+    if (!/^[a-z][a-z\d+.-]*:/i.test(formatted) || /^[^/:?#\s]+:\d+(?:[/?#]|$)/.test(formatted)) {
+      formatted = 'https://' + formatted;
+    }
     const url = new URL(formatted);
     if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password) {
       throw new Error('Enter an HTTP or HTTPS server URL without embedded credentials.');

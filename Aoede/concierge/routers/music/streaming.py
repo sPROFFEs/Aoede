@@ -2,7 +2,6 @@
 Audio streaming and cover art endpoints.
 """
 
-import asyncio
 import io
 import logging
 import mimetypes
@@ -15,6 +14,7 @@ import database
 import metadata_cache
 import mutagen
 import path_security
+from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from http_client import public_http_client as http_client
@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 MEDIA_ROOTS = ("/saas-data/pool", "/saas-data/users")
 CACHE_ROOTS = ("/saas-data/cache", "/saas-data/cover_cache")
 STREAM_CHUNK_SIZE = 256 * 1024
+_cover_workers = CapacityLimiter(2)
 # Stream responses are cookie-authenticated, so the cache directive must be
 # "private" (browser cache only, never a shared proxy cache). A long max-age
 # lets the browser reuse the cached byte ranges for instant seeking and
@@ -207,15 +208,7 @@ def _resize_cover(cover_data: bytes) -> bytes | None:
         return None
 
 
-@router.get("/api/cover/{track_id:int}")
-async def get_cover(track_id: int, request: Request, db: Session = Depends(get_db)):
-    """Extract cover art from the audio file's embedded picture, with disk caching.
-
-    Note: a cached file at /saas-data/cover_cache/{track_id}.jpg is only trusted
-    if a Track with that id currently exists in the DB — otherwise it is a stale
-    leftover from a previously-deleted track whose rowid was reused, and we drop
-    it before re-extracting from the new file.
-    """
+def _cover_lookup(track_id: int, request: Request, db: Session) -> Response | Path:
     if not get_current_user_safe(db, request):
         return Response(status_code=401)
     track = db.query(database.Track).filter(database.Track.id == track_id).first()
@@ -233,21 +226,28 @@ async def get_cover(track_id: int, request: Request, db: Session = Depends(get_d
     media_path = _resolve_allowed_media_path(track.filepath if track else None)
     if not track or not media_path:
         return RedirectResponse("/static/img/default_cover.png")
+    return media_path
 
-    # mutagen.File() + PIL decode are CPU-bound and can take 50-200ms on a
-    # large FLAC/MP3. Running them inline blocks the event loop — every
-    # other request (including audio streams) stalls behind the first cover
-    # extraction. Offload to a thread so playback is never blocked by cover
-    # art lookups on first play.
+
+def _build_cover(track_id: int, media_path: Path) -> Path | None:
+    # A prior request may have warmed the cache while this one queued for a worker.
+    if cached := _resolve_allowed_cache_path(cover_cache.get_cached_cover(track_id)):
+        return cached
+    cover = _extract_embedded_cover(mutagen.File(str(media_path)))
+    if cover and (resized := _resize_cover(cover)):
+        return cover_cache.cache_cover(track_id, resized)
+    return None
+
+
+@router.get("/api/cover/{track_id:int}")
+async def get_cover(track_id: int, request: Request, db: Session = Depends(get_db)):
+    """Serve existing covers quickly and bound disk/CPU work for uncached artwork."""
+    media = await to_thread.run_sync(_cover_lookup, track_id, request, db)
+    if isinstance(media, Response):
+        return media
     try:
-        cover_data = await asyncio.to_thread(_extract_embedded_cover, mutagen.File(str(media_path)))
-
-        if cover_data:
-            img_bytes = await asyncio.to_thread(_resize_cover, cover_data)
-            if img_bytes:
-                cache_path = cover_cache.cache_cover(track_id, img_bytes)
-                return FileResponse(str(cache_path), headers={"Cache-Control": "private, max-age=604800"})
-
+        if cached := await to_thread.run_sync(_build_cover, track_id, media, limiter=_cover_workers):
+            return FileResponse(str(cached), headers={"Cache-Control": "private, max-age=604800"})
     except Exception as e:
         logger.warning("Error extracting cover for %s: %s", track_id, e)
 
@@ -426,6 +426,21 @@ def get_random_track(request: Request, db: Session = Depends(get_db)):
     }
 
 
+async def _download_resolved_cover(url: str, target: Path) -> FileResponse | None:
+    content = await _fetch_cover_payload(url)
+    if len(content) <= 500:
+        return None
+
+    def store():
+        if resized := _resize_cover(content):
+            return cover_cache.write_cover(target, resized)
+        return None
+
+    if await to_thread.run_sync(store, limiter=_cover_workers):
+        return FileResponse(target, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=604800"})
+    return None
+
+
 @router.get("/api/cover/resolve")
 async def resolve_cover(request: Request, artist: str = "", title: str = "", db: Session = Depends(get_db)):
     """
@@ -443,21 +458,19 @@ async def resolve_cover(request: Request, artist: str = "", title: str = "", db:
     import time
 
     cache_key = hashlib.md5(f"{artist}:{title}".lower().encode()).hexdigest()
-    cache_dir = "/saas-data/cache/covers"
-    os.makedirs(cache_dir, exist_ok=True)
-    cached_path = os.path.join(cache_dir, f"{cache_key}.jpg")
-    neg_cache = os.path.join(cache_dir, f"{cache_key}.nocover")
+    cache_dir = Path(CACHE_ROOTS[0]) / "covers"
+    cached_path = cache_dir / f"{cache_key}.jpg"
+    neg_cache = cache_dir / f"{cache_key}.nocover"
     metadata_key = _cover_metadata_key(artist, title)
 
-    if os.path.exists(cached_path):
-        metadata_cache.set(metadata_key, {"negative": False, "provider": "disk-cache"})
+    if cached_path.is_file():
         return FileResponse(
             cached_path,
             media_type="image/jpeg",
             headers={"Cache-Control": "public, max-age=604800"},
         )
 
-    cached_metadata = metadata_cache.get(metadata_key)
+    cached_metadata = await to_thread.run_sync(metadata_cache.get, metadata_key)
     if cached_metadata:
         if cached_metadata.get("negative"):
             return RedirectResponse("/static/img/default_cover.png")
@@ -465,27 +478,14 @@ async def resolve_cover(request: Request, artist: str = "", title: str = "", db:
         cached_image_url = (cached_metadata.get("image_url") or "").strip()
         if cached_image_url:
             try:
-                content = await _fetch_cover_payload(cached_image_url)
-                if len(content) > 500:
-                    img = Image.open(io.BytesIO(content))
-                    img.thumbnail((400, 400))
-                    img = img.convert("RGB")
-                    img_bytes = io.BytesIO()
-                    img.save(img_bytes, "JPEG", quality=80)
-                    with open(cached_path, "wb") as f:
-                        f.write(img_bytes.getvalue())
-                    return FileResponse(
-                        cached_path,
-                        media_type="image/jpeg",
-                        headers={"Cache-Control": "public, max-age=604800"},
-                    )
+                if cover := await _download_resolved_cover(cached_image_url, cached_path):
+                    return cover
             except Exception as e:
                 logger.warning("Cached cover image download failed: %s", e)
 
     if os.path.exists(neg_cache):
         stat = os.stat(neg_cache)
         if time.time() - stat.st_mtime < 86400:
-            metadata_cache.set(metadata_key, {"negative": True, "provider": "file-negative-cache"})
             return RedirectResponse("/static/img/default_cover.png")
 
     image_url = None
@@ -566,35 +566,21 @@ async def resolve_cover(request: Request, artist: str = "", title: str = "", db:
 
     if image_url:
         try:
-            content = await _fetch_cover_payload(image_url)
-            if len(content) > 500:
-                img = Image.open(io.BytesIO(content))
-                img.thumbnail((400, 400))
-                img = img.convert("RGB")
-                img_bytes = io.BytesIO()
-                img.save(img_bytes, "JPEG", quality=80)
-
-                with open(cached_path, "wb") as f:
-                    f.write(img_bytes.getvalue())
-
-                metadata_cache.set(
+            if cover := await _download_resolved_cover(image_url, cached_path):
+                await to_thread.run_sync(
+                    metadata_cache.set,
                     metadata_key,
                     {"image_url": image_url, "provider": provider, "negative": False},
                 )
-
-                return FileResponse(
-                    cached_path,
-                    media_type="image/jpeg",
-                    headers={"Cache-Control": "public, max-age=604800"},
-                )
+                return cover
         except Exception as e:
             logger.warning("Cover download/cache failed: %s", e)
 
     try:
-        with open(neg_cache, "w") as f:
-            f.write("")
-    except Exception:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        neg_cache.touch()
+    except OSError:
         pass
 
-    metadata_cache.set(metadata_key, {"negative": True, "provider": "none"})
+    await to_thread.run_sync(metadata_cache.set, metadata_key, {"negative": True, "provider": "none"})
     return RedirectResponse("/static/img/default_cover.png")

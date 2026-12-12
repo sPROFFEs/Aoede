@@ -108,7 +108,19 @@ def test_new_party_room_schema_accepts_loading_status():
         ops_core._migration_024_party_rooms(conn)
         conn.execute(text("INSERT INTO party_rooms(owner_id, name, playback_status) VALUES (1, 'New room', 'loading')"))
 
-    assert ops_core.MIGRATIONS[-1][0] == "039_cyberpunk_theme"
+    engine.dispose()
+
+
+def test_collection_job_lookup_uses_partial_index_without_moving_existing_rows():
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE download_jobs (id INTEGER PRIMARY KEY, target_modern_playlist_id INTEGER)"))
+        conn.execute(text("INSERT INTO download_jobs VALUES (1, NULL), (2, 10), (3, 10), (4, 20)"))
+        ops_core._migration_040_download_jobs_by_collection(conn)
+        query = "SELECT id FROM download_jobs WHERE target_modern_playlist_id = 10 ORDER BY id"
+        assert conn.execute(text(query)).scalars().all() == [2, 3]
+        assert "ix_download_jobs_target_playlist" in str(conn.execute(text("EXPLAIN QUERY PLAN " + query)).all())
+        assert conn.execute(text("SELECT COUNT(*) FROM download_jobs")).scalar() == 4
     engine.dispose()
 
 

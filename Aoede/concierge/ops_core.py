@@ -1662,6 +1662,16 @@ def _migration_039_cyberpunk_theme(conn):
     _extend_user_theme_choices(conn, "'classic', 'glass', 'vitrine', 'vice', 'cyberpunk'")
 
 
+def _migration_040_download_jobs_by_collection(conn):
+    conn.execute(
+        text("""
+        CREATE INDEX IF NOT EXISTS ix_download_jobs_target_playlist
+        ON download_jobs(target_modern_playlist_id)
+        WHERE target_modern_playlist_id IS NOT NULL
+        """)
+    )
+
+
 def _extend_user_theme_choices(conn, choices: str):
     # Preserve users, foreign keys and indexes while extending the checked preference.
     columns = {row[1] for row in conn.execute(text("PRAGMA table_info(users)"))}
@@ -1719,6 +1729,7 @@ MIGRATIONS = [
     ("037_native_account_identity", _migration_037_native_account_identity),
     ("038_vice_theme", _migration_038_vice_theme),
     ("039_cyberpunk_theme", _migration_039_cyberpunk_theme),
+    ("040_download_jobs_by_collection", _migration_040_download_jobs_by_collection),
 ]
 
 

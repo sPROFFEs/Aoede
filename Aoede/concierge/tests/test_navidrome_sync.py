@@ -1,4 +1,6 @@
 import asyncio
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -36,3 +38,48 @@ def test_playlist_sync_runs_when_navidrome_favorites_endpoint_is_unavailable(mon
         "http://navidrome:4533/listener/rest/getStarred",
         "http://navidrome:4533/listener/rest/getPlaylists",
     ]
+
+
+def test_container_start_does_not_block_loop_and_is_shared_after_cancellation(monkeypatch):
+    manager = favorites.manager
+    ready = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def spawn(username):
+        calls.append(username)
+        if username == "cold":
+            ready.set()
+            assert release.wait(5)
+        return username
+
+    async def check():
+        first = asyncio.create_task(manager.get_or_spawn_container_async("cold"))
+        try:
+            assert await asyncio.to_thread(ready.wait, 3)
+            second = asyncio.create_task(manager.get_or_spawn_container_async("cold"))
+            first.cancel()
+            await asyncio.wait({first})
+            assert await asyncio.wait_for(manager.get_or_spawn_container_async("warm"), 2) == "warm"
+        finally:
+            release.set()
+        assert await second == "cold"
+        assert calls == ["cold", "warm"]
+
+    monkeypatch.setattr(manager, "get_or_spawn_container", spawn)
+    asyncio.run(check())
+
+
+def test_container_address_cache_follows_docker_after_recreation(monkeypatch):
+    manager = favorites.manager
+    container = MagicMock(status="running")
+    container.attrs = {"NetworkSettings": {"Networks": {"aoede-global": {"IPAddress": "172.20.0.12"}}}}
+    client = MagicMock()
+    client.containers.get.return_value = container
+    probe = MagicMock(return_value=True)
+    monkeypatch.setattr(manager, "client", client)
+    monkeypatch.setattr(manager, "ip_cache", {"listener": ("172.20.0.11", time.time())})
+    monkeypatch.setattr(manager, "wait_for_port", probe)
+    assert manager.get_or_spawn_container("listener") == "172.20.0.12"
+    assert manager.get_or_spawn_container("listener") == "172.20.0.12"
+    probe.assert_called_once_with("172.20.0.12", 4533)

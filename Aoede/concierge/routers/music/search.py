@@ -2,6 +2,7 @@
 Unified search: local library plus remote providers.
 """
 
+import asyncio
 import logging
 from urllib.parse import quote_plus
 
@@ -25,6 +26,7 @@ from .core import get_current_user_safe, get_db
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+ALL_PROVIDERS_TIMEOUT = 8.0
 
 
 def _search_local_tracks(db: Session, raw_query: str, limit: int = 50):
@@ -215,6 +217,12 @@ async def unified_search(request: Request, q: str = "", source: str = "all", db:
     if source in ["all", "musicbrainz"]:
         provider_calls["musicbrainz"] = musicbrainz_service.search_recordings(q, limit=20)
 
+    # Each optional provider has the same deadline. A hung provider cannot
+    # hold local or other provider results through its entire retry chain.
+    if source == "all":
+        provider_calls = {
+            name: asyncio.wait_for(call, timeout=ALL_PROVIDERS_TIMEOUT) for name, call in provider_calls.items()
+        }
     provider_payloads = await gather_named(
         provider_calls,
         on_error=lambda name, exc: logger.warning("Unified search %s error: %s", name, exc),

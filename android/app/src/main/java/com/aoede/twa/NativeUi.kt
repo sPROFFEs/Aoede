@@ -15,6 +15,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnAttach
+import androidx.core.view.doOnDetach
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -24,6 +26,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -374,7 +377,9 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
         }
     }
 
-    private val pageCache = object : android.util.LruCache<String, Pair<Long, Any>>(64) {}
+    private data class CachedPage(val fetchedAt: Long, val data: Any, val signature: String)
+
+    private val pageCache = android.util.LruCache<String, CachedPage>(64)
 
     fun invalidatePageCache() {
         synchronized(pageCache) { pageCache.evictAll() }
@@ -563,12 +568,15 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                 },
             )
             if (!reduced) {
-                android.animation.ObjectAnimator.ofFloat(bar, "scaleY", 0.25f, 1f).apply {
+                val animation = android.animation.ObjectAnimator.ofFloat(bar, "scaleY", 0.25f, 1f).apply {
                     duration = 450L
                     repeatMode = android.animation.ValueAnimator.REVERSE
                     repeatCount = android.animation.ValueAnimator.INFINITE
                     startDelay = i * 110L
-                    start()
+                }
+                bar.doOnAttach {
+                    bar.doOnDetach { animation.cancel() }
+                    animation.start()
                 }
             }
         }
@@ -1319,7 +1327,6 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
             scroll =
                 ScrollView(activity).apply {
                     isVerticalScrollBarEnabled = false
-                    clipToPadding = false
                     overScrollMode = View.OVER_SCROLL_NEVER
                 }
             content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -1422,9 +1429,9 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
         scroll.addView(content)
         content.setPadding(
             dp(design.gutter),
-            dp(16 + if (theme == "glass") 68 else 56),
+            dp(16),
             dp(design.gutter),
-            dp(84),
+            dp(24),
         )
         scroll.scrollTo(0, 0)
         for (i in 0 until navigation.childCount) {
@@ -1494,7 +1501,6 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                 else -> ""
             }
         val refreshing = renderedPath == path && routeKey == path && ::content.isInitialized
-        val previousY = if (refreshing) scroll.scrollY else 0
         if (refreshing) {
             generation++
             reload = restore ?: { load(title, path, read, restore, stableKey, render) }
@@ -1509,12 +1515,17 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                 restore = restore ?: { load(title, path, read, restore, stableKey, render) },
             )
         val stamp = generation
+        val scope = api.scope
+        val cacheKey = "$scope:$path"
         val cached = if (!refreshing) synchronized(pageCache) {
-            pageCache.get("${api.scope}:$path")?.takeIf { System.currentTimeMillis() - it.first < 60000L }?.second
+            pageCache.get(cacheKey)?.takeIf {
+                android.os.SystemClock.elapsedRealtime() - it.fetchedAt < 60_000L
+            }
         } else null
         if (cached != null) {
-            render(cached)
+            render(cached.data)
             renderedPath = path
+            renderedSignature = cached.signature
             renderedStableKey = stableKey
         } else if (!refreshing) {
             musicLoader()
@@ -1523,53 +1534,48 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
             }
         }
         api.execute({
-            if (!alive || stamp != generation) null
-            else
-                read().let {
-                    synchronized(pageCache) {
-                        pageCache.put("${api.scope}:$path", System.currentTimeMillis() to it)
-                    }
-                    it to if (stableKey != null) NativeApi.digest(it.toString()) else null
-                }
+            if (!alive || stamp != generation || scope != api.scope) null
+            else read().let {
+                CachedPage(android.os.SystemClock.elapsedRealtime(), it, NativeApi.digest(it.toString()))
+            }
         }) { result, error ->
-            if (!alive || stamp != generation) return@execute
-            val data = (result as? Pair<*, *>)?.first
-            val signature = (result as? Pair<*, *>)?.second as? String
-            if (cached != null && error != null) return@execute
-            if (refreshing && error != null) {
-                if (error is NativeApi.Failure && error.code == 401) {
-                    player.release()
-                    api.clearSession()
-                    login("Sign in again")
-                    return@execute
-                }
-                toast(error.message ?: "Refresh failed")
+            if (!alive || stamp != generation || scope != api.scope) return@execute
+            val page = result as? CachedPage
+            val status = (error as? NativeApi.Failure)?.code
+            if (status == 401) {
+                player.release()
+                api.clearSession()
+                invalidatePageCache()
+                login("Sign in again")
                 return@execute
             }
-            if (
-                refreshing &&
-                    stableKey != null &&
-                    stableKey == renderedStableKey &&
-                    signature == renderedSignature
-            )
-                return@execute
-            if (cached != null && cached.toString() == data?.toString()) {
-                renderedSignature = signature
+            if (status == 403 || status == 404) {
+                synchronized(pageCache) { pageCache.remove(cacheKey) }
+                renderedPath = null
+            } else if (error != null && (refreshing || cached != null)) {
+                if (refreshing) toast(error.message ?: "Refresh failed")
                 return@execute
             }
+            if (page != null && renderedPath == path &&
+                stableKey == renderedStableKey && page.signature == renderedSignature
+            ) {
+                synchronized(pageCache) { pageCache.put(cacheKey, page) }
+                return@execute
+            }
+            val previousY = if (refreshing || cached != null) scroll.scrollY else 0
             content.removeAllViews()
             if (error != null) {
                 label(error.message ?: "Request failed")
                 button("Retry") { reload?.invoke() }
-                if (error is NativeApi.Failure && error.code == 401) button("Sign in") { login() }
-            } else if (data != null)
+            } else if (page != null)
                 try {
-                    render(data)
+                    render(page.data)
                     if (generation == stamp) {
+                        synchronized(pageCache) { pageCache.put(cacheKey, page) }
                         renderedPath = path
-                        renderedSignature = signature
+                        renderedSignature = page.signature
                         renderedStableKey = stableKey
-                        if (refreshing)
+                        if (previousY > 0)
                             scroll.post { if (generation == stamp) scroll.scrollTo(0, previousY) }
                     }
                 } catch (_: org.json.JSONException) {
@@ -2669,11 +2675,13 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                     val changed =
                         synchronized(snapshot) {
                             val changed = snapshot.opt(key)?.toString() != value.toString()
-                            snapshot.put(key, value)
-                            if (cacheScope != null)
-                                runCatching {
-                                    library.put("snapshot", "home_feed", snapshot, cacheScope)
-                                }
+                            if (changed) {
+                                snapshot.put(key, value)
+                                if (cacheScope != null)
+                                    runCatching {
+                                        library.put("snapshot", "home_feed", snapshot, cacheScope)
+                                    }
+                            }
                             changed
                         }
                     value to changed
@@ -4489,7 +4497,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
         stage.addView(results, FrameLayout.LayoutParams(-1, -2))
         stage.addView(progress, FrameLayout.LayoutParams(-1, dp(2), Gravity.TOP))
         content.addView(stage)
-        var serial = 0
+        val serial = AtomicInteger()
         fun browse() {
             results.removeAllViews()
             space(26, results)
@@ -4588,15 +4596,46 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                 }
             }
         }
+        var pending: Runnable? = null
+        var profileDirectory = emptyList<JSONObject>()
+        var profileDirectoryAt = -30_000L
+        var loadingProfiles = false
+        var profileHost: LinearLayout? = null
+        fun paintProfiles(host: LinearLayout, query: String) {
+            host.removeAllViews()
+            val matches = profileDirectory.filter {
+                (it.optString("username") + " " + it.optString("fed_instance_name")).contains(query, true)
+            }.take(3)
+            if (matches.isEmpty()) return
+            label(text("search.matching_profiles", "Matching Profiles"), 16, host).apply {
+                setPadding(dp(12), dp(8), dp(12), dp(4))
+            }
+            for (user in matches) {
+                row(
+                    user.optString("username"),
+                    user.optString("fed_instance_name").ifBlank { "Community profile" },
+                    user.optString("avatar_url"),
+                    host,
+                ) {
+                    tools.profile(user.optString("profile_key", user.optString("username")))
+                }
+            }
+            space(12, host)
+        }
         refresh = {
+            pending?.let(api.main::removeCallbacks)
+            pending = null
             val q = input.text.toString().trim()
             searchQuery = q
-            val ticket = ++serial
+            val ticket = serial.incrementAndGet()
+            profileHost = null
             if (q.isBlank() && searchSource != "users") {
                 progress.visibility = View.GONE
                 results.alpha = 1f
                 browse()
             } else if (searchCollections && q.startsWith("https://")) {
+                progress.visibility = View.GONE
+                results.alpha = 1f
                 results.removeAllViews()
                 button("Open album or playlist", results, true) { tools.resolveCollection(q) }
             } else {
@@ -4609,11 +4648,10 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                 progress.visibility = View.VISIBLE
                 results.alpha = .65f
                 api.execute({
-                    val mainRes = api.request(path)
-                    val userRes = if (isAllMode) runCatching { api.request("/user/list") }.getOrNull() else null
-                    Pair(mainRes, userRes)
-                }) { pair, error ->
-                    if (!alive || stamp != generation || ticket != serial) return@execute
+                    if (!alive || stamp != generation || ticket != serial.get()) null
+                    else api.request(path)
+                }) { data, error ->
+                    if (!alive || stamp != generation || ticket != serial.get()) return@execute
                     progress.visibility = View.GONE
                     results.alpha = 1f
                     if (error != null) {
@@ -4621,8 +4659,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                         return@execute
                     }
                     results.removeAllViews()
-                    val resultPair = pair as? Pair<*, *>
-                    val items = NativeTrack.items(resultPair?.first)
+                    val items = NativeTrack.items(data)
                     if (searchSource == "users") {
                         val matching = items.filter {
                             (it.optString("username") + " " + it.optString("fed_instance_name")).contains(q, true)
@@ -4681,25 +4718,12 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                             }
                         }
                     } else {
-                        if (isAllMode && resultPair?.second != null) {
-                            val matchingUsers = NativeTrack.items(resultPair.second).filter {
-                                (it.optString("username") + " " + it.optString("fed_instance_name")).contains(q, true)
-                            }
-                            if (matchingUsers.isNotEmpty()) {
-                                label(text("search.matching_profiles", "Matching Profiles"), 16, results).apply {
-                                    setPadding(dp(12), dp(8), dp(12), dp(4))
-                                }
-                                for (user in matchingUsers.take(3)) {
-                                    row(
-                                        user.optString("username"),
-                                        user.optString("fed_instance_name").ifBlank { "Community profile" },
-                                        user.optString("avatar_url"),
-                                        results,
-                                    ) {
-                                        tools.profile(user.optString("profile_key", user.optString("username")))
-                                    }
-                                }
-                                space(12, results)
+                        if (isAllMode) {
+                            LinearLayout(activity).apply {
+                                orientation = LinearLayout.VERTICAL
+                                results.addView(this, LinearLayout.LayoutParams(-1, -2))
+                                profileHost = this
+                                paintProfiles(this, q)
                             }
                         }
                         if (items.isEmpty()) {
@@ -4721,9 +4745,20 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                         } else tracks(items, parent = results)
                     }
                 }
+                if (isAllMode && !loadingProfiles && android.os.SystemClock.elapsedRealtime() - profileDirectoryAt >= 30_000L) {
+                    loadingProfiles = true
+                    api.execute({
+                        if (!alive || stamp != generation) null else api.request("/user/list")
+                    }) { data, error ->
+                        loadingProfiles = false
+                        if (!alive || stamp != generation || error != null || data !is JSONArray) return@execute
+                        profileDirectory = NativeTrack.items(data)
+                        profileDirectoryAt = android.os.SystemClock.elapsedRealtime()
+                        profileHost?.let { paintProfiles(it, searchQuery) }
+                    }
+                }
             }
         }
-        var pending: Runnable? = null
         input.addTextChangedListener(
             object : android.text.TextWatcher {
                 override fun beforeTextChanged(
@@ -4734,6 +4769,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                 ) {}
 
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    serial.incrementAndGet()
                     pending?.let(api.main::removeCallbacks)
                     pending =
                         Runnable { if (alive && stamp == generation) refresh() }
@@ -6025,12 +6061,20 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
             bottomMargin = if (floating) maxOf(dp(8), safeBars.bottom) else 0
             navigation.layoutParams = this
         }
-        content.setPadding(
-            content.paddingLeft,
-            content.paddingTop,
-            content.paddingRight,
-            dp(if (player.current == null) 84 else 84 + design.miniHeight + 8) + safeBars.bottom,
-        )
+        applyScrollInsets()
+    }
+
+    private fun applyScrollInsets() {
+        val navigationSpace = dp(60) + if (theme == "glass") maxOf(dp(8), safeBars.bottom) else safeBars.bottom
+        val miniSpace = if (player.current == null) 0 else dp(design.miniHeight) + dp(8)
+        val top = dp(if (theme == "glass") 68 else 56)
+        val bottom = if (keyboardOpen) 0 else navigationSpace + miniSpace
+        val params = scroll.layoutParams as LinearLayout.LayoutParams
+        if (params.topMargin != top || params.bottomMargin != bottom) {
+            params.topMargin = top
+            params.bottomMargin = bottom
+            scroll.layoutParams = params
+        }
     }
 
     private fun renderMini() {
@@ -6058,12 +6102,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
         viceMiniRecord = null
         viceMiniKey = recordKey
         mini.removeAllViews()
-        content.setPadding(
-            content.paddingLeft,
-            content.paddingTop,
-            content.paddingRight,
-            dp(if (player.current == null) 84 else 84 + design.miniHeight + 8) + safeBars.bottom,
-        )
+        applyScrollInsets()
         val t = player.current ?: return
         val r =
             LinearLayout(activity).apply {

@@ -20,7 +20,7 @@ from limiter import limiter
 from playlist_files import MAX_PLAYLIST_NAME_LENGTH, normalize_playlist_name
 from pydantic import BaseModel, Field
 from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from . import playlists
 from .core import get_current_user_safe, get_db
@@ -174,7 +174,7 @@ def _prune_terminal_download_jobs(db: Session, user_id: int, keep: int = DOWNLOA
         )
         .exists()
     )
-    terminal_jobs = (
+    stale_jobs = (
         db.query(database.DownloadJob.id)
         .filter(database.DownloadJob.user_id == user_id, database.DownloadJob.status.in_(TERMINAL_DOWNLOAD_STATUSES))
         .filter(
@@ -186,16 +186,15 @@ def _prune_terminal_download_jobs(db: Session, user_id: int, keep: int = DOWNLOA
             )
         )
         .order_by(database.DownloadJob.created_at.desc(), database.DownloadJob.id.desc())
-        .all()
+        .offset(keep)
     )
 
-    stale_ids = [row.id for row in terminal_jobs[keep:]]
-    if not stale_ids:
+    if stale_jobs.first() is None:
         return 0
 
     deleted = (
         db.query(database.DownloadJob)
-        .filter(database.DownloadJob.user_id == user_id, database.DownloadJob.id.in_(stale_ids))
+        .filter(database.DownloadJob.user_id == user_id, database.DownloadJob.id.in_(stale_jobs.scalar_subquery()))
         .delete(synchronize_session=False)
     )
     db.commit()
@@ -478,7 +477,7 @@ async def retry_download(
 
 
 @router.get("/api/downloads/status")
-async def downloads_status(request: Request, db: Session = Depends(get_db)):
+def downloads_status(request: Request, db: Session = Depends(get_db)):
     """Get status of recent downloads"""
     user = get_current_user_safe(db, request)
     if not user:
@@ -488,6 +487,7 @@ async def downloads_status(request: Request, db: Session = Depends(get_db)):
 
     jobs = (
         db.query(database.DownloadJob)
+        .options(joinedload(database.DownloadJob.resolved_track).load_only(database.Track.artist, database.Track.title))
         .filter(database.DownloadJob.user_id == user.id)
         .order_by(database.DownloadJob.created_at.desc())
         .limit(10)
@@ -601,20 +601,22 @@ async def start_download(
 
 
 @router.get("/api/jobs")
-async def list_download_jobs(request: Request, db: Session = Depends(get_db), playlist_id: int | None = None):
+def list_download_jobs(request: Request, db: Session = Depends(get_db), playlist_id: int | None = None):
     """Get status of all download jobs for the user"""
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
     _prune_terminal_download_jobs(db, user.id)
+    user_jobs = (
+        db.query(database.DownloadJob)
+        .options(joinedload(database.DownloadJob.resolved_track).load_only(database.Track.artist, database.Track.title))
+        .filter(database.DownloadJob.user_id == user.id)
+    )
 
     if playlist_id is not None:
         jobs = (
-            db.query(database.DownloadJob)
-            .filter(
-                database.DownloadJob.user_id == user.id, database.DownloadJob.target_modern_playlist_id == playlist_id
-            )
+            user_jobs.filter(database.DownloadJob.target_modern_playlist_id == playlist_id)
             .order_by(database.DownloadJob.id)
             .all()
         )
@@ -625,17 +627,13 @@ async def list_download_jobs(request: Request, db: Session = Depends(get_db), pl
 
     # Show in-flight jobs even when a large import has newer queued rows.
     active = (
-        db.query(database.DownloadJob)
-        .filter(
-            database.DownloadJob.user_id == user.id, database.DownloadJob.status.in_(NON_TERMINAL_DOWNLOAD_STATUSES)
-        )
+        user_jobs.filter(database.DownloadJob.status.in_(NON_TERMINAL_DOWNLOAD_STATUSES))
         .order_by(database.DownloadJob.id)
         .all()
     )
     jobs = active + (
-        db.query(database.DownloadJob)
-        .filter(database.DownloadJob.user_id == user.id, database.DownloadJob.status.in_(TERMINAL_DOWNLOAD_STATUSES))
-        .order_by(database.DownloadJob.created_at.desc())
+        user_jobs.filter(database.DownloadJob.status.in_(TERMINAL_DOWNLOAD_STATUSES))
+        .order_by(database.DownloadJob.created_at.desc(), database.DownloadJob.id.desc())
         .limit(50)
         .all()
     )

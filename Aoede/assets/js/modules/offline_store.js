@@ -13,6 +13,15 @@ let _dbPromise = null;
 const _offlineTrackIdSet = new Set();
 let _isInitialized = false;
 let _isFlushing = false;
+const pendingDownloads = new Map();
+let downloadGeneration = 0;
+
+function transactionDone(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error || new Error('Offline storage operation aborted'));
+  });
+}
 
 /**
  * Open or upgrade the IndexedDB database
@@ -169,165 +178,157 @@ export async function isTrackAvailableOffline(trackId) {
 export async function downloadTrack(track, onProgress = null, options = {}) {
   if (!track) throw new Error('No track provided');
   const trackId = Number(track.db_id || track.id);
-  if (!trackId) throw new Error('Track has no valid database ID');
+  if (!Number.isSafeInteger(trackId) || trackId <= 0) throw new Error('Track has no valid database ID');
+  if (!navigator.onLine) throw new Error('Cannot download tracks while offline');
 
-  if (!navigator.onLine) {
-    throw new Error('Cannot download tracks while offline');
-  }
-
-  // If already downloaded, update playlist associations if passed
+  const generation = downloadGeneration;
   const existing = await getOfflineTrack(trackId);
-  if (existing && existing.status === 'complete') {
-    if (options.playlistId) {
-      const playlistIds = new Set(existing.playlist_ids || []);
-      playlistIds.add(Number(options.playlistId));
-      existing.playlist_ids = Array.from(playlistIds);
-      if (options.playlistName) {
-        existing.playlist_names = existing.playlist_names || {};
-        existing.playlist_names[options.playlistId] = options.playlistName;
-      }
-      const db = await getDB();
-      await new Promise((resolve) => {
-        const tx = db.transaction('tracks', 'readwrite');
-        tx.objectStore('tracks').put(existing);
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => resolve(false);
-      });
-    }
-    if (typeof onProgress === 'function') onProgress(100, existing.size_bytes, existing.size_bytes);
-    return existing;
-  }
-
-  const db = await getDB();
-
-  const playlistIds = options.playlistId ? [Number(options.playlistId)] : [];
-  const playlistNames =
-    options.playlistId && options.playlistName ? { [options.playlistId]: options.playlistName } : {};
-
-  // 1. Mark status as 'downloading'
-  const tempRecord = {
-    track_id: trackId,
-    metadata: {
-      id: trackId,
-      db_id: trackId,
-      title: track.title || 'Unknown Title',
-      artist: track.artist || 'Unknown Artist',
-      album: track.album || '',
-      duration: Number(track.duration || 0),
-      thumbnail: track.thumbnail || '',
-      source: 'local',
-      is_local: true,
-      is_offline: true,
-      track_number: track.track_number || null,
-      year: track.year || null,
-      genre: track.genre || ''
-    },
-    playlist_ids: playlistIds,
-    playlist_names: playlistNames,
-    is_single: Boolean(options.isSingle || (!options.playlistId && !playlistIds.length)),
-    artwork_blob: null,
-    downloaded_at: Date.now(),
-    last_played_at: null,
-    size_bytes: 0,
-    content_type: 'audio/mpeg',
-    content_length: 0,
-    app_version: APP_VERSION,
-    status: 'downloading'
-  };
-
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction('tracks', 'readwrite');
-    const req = tx.objectStore('tracks').put(tempRecord);
-    req.onsuccess = () => resolve(true);
-    req.onerror = () => reject(req.error);
-  });
-
+  if (generation !== downloadGeneration) throw new Error('Offline storage was cleared');
+  let pending;
+  let result;
   try {
-    // 2. Fetch complete stream with progress tracking
-    const streamUrl = `/api/stream/${trackId}`;
-    const response = await fetch(streamUrl);
-    if (!response.ok) {
-      throw new Error(`Server returned status ${response.status} when fetching audio stream`);
+    if (existing?.status !== 'complete') {
+      pending = pendingDownloads.get(trackId);
+      if (!pending) {
+        const controller = new AbortController();
+        pending = { controller, result: readOfflineAudio(track, trackId, controller, onProgress) };
+        pendingDownloads.set(trackId, pending);
+      }
+      result = await pending.result;
     }
+    const db = await getDB();
+    if (generation !== downloadGeneration) throw new Error('Offline storage was cleared');
+    const tx = db.transaction(['tracks', 'audio'], 'readwrite');
+    const finished = transactionDone(tx);
+    const tracks = tx.objectStore('tracks');
+    const current = tracks.get(trackId);
+    let saved;
+    let added = false;
+    current.onsuccess = () => {
+      const available = current.result?.status === 'complete';
+      saved = available ? current.result : result?.record;
+      if (!saved) {
+        tx.abort(); // It was removed between the read and this transaction.
+        return;
+      }
+      const wasStandalone = available && !saved.playlist_ids?.length;
+      const playlistId = Number(options.playlistId);
+      if (playlistId) {
+        saved.playlist_ids = [...new Set([...(saved.playlist_ids || []), playlistId])];
+        if (options.playlistName)
+          saved.playlist_names = { ...saved.playlist_names, [playlistId]: options.playlistName };
+      }
+      saved.is_single = Boolean(saved.is_single || wasStandalone || options.isSingle || !playlistId);
+      if (!available) {
+        tx.objectStore('audio').put({ track_id: trackId, blob: result.audio });
+        added = true;
+      }
+      tracks.put(saved);
+    };
+    await finished;
+    if (generation !== downloadGeneration) throw new Error('Offline storage was cleared');
+    _offlineTrackIdSet.add(trackId);
+    if (typeof onProgress === 'function') onProgress(100, saved.size_bytes, saved.size_bytes);
+    if (added) {
+      window.dispatchEvent(
+        new CustomEvent('aoede:offline-changed', {
+          detail: { type: 'added', trackId, track: saved.metadata }
+        })
+      );
+    }
+    return saved;
+  } finally {
+    if (pending && pendingDownloads.get(trackId) === pending) pendingDownloads.delete(trackId);
+  }
+}
 
-    const contentType = response.headers.get('content-type') || 'audio/mpeg';
-    const contentLengthHeader = response.headers.get('content-length');
-    const totalBytes = contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0;
-
+async function readOfflineAudio(track, trackId, controller, onProgress) {
+  let timer;
+  function waitForChunk() {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new Error('Audio download stalled. Try again.')), 20000);
+  }
+  let audio;
+  try {
+    waitForChunk();
+    const response = await fetch(`/api/stream/${trackId}`, { signal: controller.signal });
+    if (response.status !== 200 || !response.body) {
+      throw new Error(`Could not download the full audio stream (HTTP ${response.status})`);
+    }
+    const contentType = (response.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim().toLowerCase();
+    if (!/^(audio\/|video\/|application\/(octet-stream|ogg)$)/.test(contentType)) {
+      throw new Error('The server returned a non-audio response');
+    }
+    const rawLength = response.headers.get('content-length');
+    const encoding = response.headers.get('content-encoding');
+    const total = rawLength && (!encoding || encoding === 'identity') ? Number(rawLength) : 0;
     const reader = response.body.getReader();
     const chunks = [];
-    let loadedBytes = 0;
-
+    let loaded = 0;
     while (true) {
+      waitForChunk();
       const { done, value } = await reader.read();
       if (done) break;
       chunks.push(value);
-      loadedBytes += value.length;
-
+      loaded += value.byteLength;
       if (typeof onProgress === 'function') {
-        const percent = totalBytes > 0 ? Math.min(99, Math.round((loadedBytes / totalBytes) * 100)) : 0;
-        onProgress(percent, loadedBytes, totalBytes);
+        onProgress(total ? Math.min(99, Math.round((100 * loaded) / total)) : 0, loaded, total);
       }
     }
-
-    const audioBlob = new Blob(chunks, { type: contentType });
-
-    // 3. Optional: fetch artwork thumbnail blob for offline cover display
-    let artworkBlob = null;
-    if (track.thumbnail && !track.thumbnail.startsWith('data:')) {
-      try {
-        const thumbRes = await fetch(track.thumbnail);
-        if (thumbRes.ok) {
-          artworkBlob = await thumbRes.blob();
-        }
-      } catch (err) {
-        console.warn('[OFFLINE-STORE] Thumbnail fetch skipped:', err);
-      }
-    }
-
-    // 4. Save both audio Blob and completed track record atomically
-    const finalRecord = {
-      ...tempRecord,
-      artwork_blob: artworkBlob,
-      size_bytes: audioBlob.size,
-      content_type: contentType,
-      content_length: audioBlob.size,
-      status: 'complete'
-    };
-
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(['tracks', 'audio'], 'readwrite');
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => reject(tx.error);
-
-      tx.objectStore('audio').put({ track_id: trackId, blob: audioBlob });
-      tx.objectStore('tracks').put(finalRecord);
-    });
-
-    _offlineTrackIdSet.add(trackId);
-    if (typeof onProgress === 'function') {
-      onProgress(100, audioBlob.size, audioBlob.size);
-    }
-
-    window.dispatchEvent(
-      new CustomEvent('aoede:offline-changed', {
-        detail: { type: 'added', trackId, track: finalRecord.metadata }
-      })
-    );
-
-    return finalRecord;
+    if (!loaded || (total && total !== loaded)) throw new Error('The audio stream was incomplete');
+    audio = new Blob(chunks, { type: contentType });
   } catch (error) {
-    // Clean up partial record on failure
-    try {
-      const cleanTx = db.transaction(['tracks', 'audio'], 'readwrite');
-      cleanTx.objectStore('tracks').delete(trackId);
-      cleanTx.objectStore('audio').delete(trackId);
-    } catch {
-      /* ignore */
-    }
-    _offlineTrackIdSet.delete(trackId);
+    controller.abort(); // Release the network stream even when validation failed before reading it.
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
+
+  let artwork = null;
+  if (track.thumbnail && !track.thumbnail.startsWith('data:')) {
+    const thumbnail = new AbortController();
+    const abort = () => thumbnail.abort();
+    controller.signal.addEventListener('abort', abort, { once: true });
+    timer = setTimeout(abort, 5000);
+    try {
+      const response = await fetch(track.thumbnail, { signal: thumbnail.signal });
+      if (response.ok && response.headers.get('content-type')?.startsWith('image/')) artwork = await response.blob();
+    } catch {
+      // Artwork is optional. A slow image must not make the audio retry.
+    } finally {
+      clearTimeout(timer);
+      controller.signal.removeEventListener('abort', abort);
+    }
+  }
+  return {
+    audio,
+    record: {
+      track_id: trackId,
+      metadata: {
+        id: trackId,
+        db_id: trackId,
+        title: track.title || 'Unknown Title',
+        artist: track.artist || 'Unknown Artist',
+        album: track.album || '',
+        duration: Number(track.duration || 0),
+        thumbnail: track.thumbnail || '',
+        source: 'local',
+        is_local: true,
+        is_offline: true,
+        track_number: track.track_number || null,
+        year: track.year || null,
+        genre: track.genre || ''
+      },
+      artwork_blob: artwork,
+      downloaded_at: Date.now(),
+      last_played_at: null,
+      size_bytes: audio.size,
+      content_type: audio.type,
+      content_length: audio.size,
+      app_version: APP_VERSION,
+      status: 'complete'
+    }
+  };
 }
 
 /**
@@ -387,83 +388,119 @@ export async function listOfflineTracks() {
   });
 }
 
-/**
- * Save an offline playlist definition into the manifest
- */
-export async function saveOfflinePlaylist(playlist) {
-  if (!playlist || !playlist.id) return;
-  const numId = Number(playlist.id);
-
-  // Save the full snapshot
-  await saveLibrarySnapshot(`playlist_${numId}`, playlist);
-
-  // Update manifest
-  const manifest = (await getLibrarySnapshot('offline_playlists_manifest')) || [];
-  const existingIdx = manifest.findIndex((p) => Number(p.id) === numId);
-  const summary = {
-    id: numId,
-    kind: playlist.kind || 'playlist',
-    name: playlist.name || 'Playlist',
-    thumbnail: playlist.thumbnail || '',
-    track_count: playlist.tracks ? playlist.tracks.length : playlist.track_count || 0,
-    downloaded_at: Date.now()
+function snapshotRecord(username, key, payload, serverVersion = null) {
+  return {
+    snapshot_name: JSON.stringify([username, key]),
+    payload,
+    updated_at: Date.now(),
+    server_version: serverVersion
   };
+}
 
-  if (existingIdx >= 0) {
-    manifest[existingIdx] = { ...manifest[existingIdx], ...summary };
-  } else {
-    manifest.push(summary);
-  }
+const manifestKey = 'offline_playlists_manifest';
 
-  await saveLibrarySnapshot('offline_playlists_manifest', manifest);
-
+/** Save the definition and manifest in one transaction so concurrent collections cannot overwrite each other. */
+export async function saveOfflinePlaylist(playlist) {
+  const username = window.USER_DATA?.username;
+  if (!playlist?.id || !username) return;
+  const id = Number(playlist.id);
+  const db = await getDB();
+  const tx = db.transaction('library_snapshots', 'readwrite');
+  const finished = transactionDone(tx);
+  const store = tx.objectStore('library_snapshots');
+  const current = store.get(JSON.stringify([username, manifestKey]));
+  current.onsuccess = () => {
+    const manifest = current.result?.payload || [];
+    const summary = {
+      id,
+      kind: playlist.kind || 'playlist',
+      name: playlist.name || 'Playlist',
+      thumbnail: playlist.thumbnail || '',
+      track_count: playlist.tracks?.length ?? playlist.track_count ?? 0,
+      downloaded_at: Date.now()
+    };
+    const index = manifest.findIndex((entry) => Number(entry.id) === id);
+    if (index >= 0) manifest[index] = { ...manifest[index], ...summary };
+    else manifest.push(summary);
+    store.put(snapshotRecord(username, `playlist_${id}`, playlist));
+    store.put(snapshotRecord(username, manifestKey, manifest));
+  };
+  await finished;
   window.dispatchEvent(
     new CustomEvent('aoede:offline-changed', {
-      detail: { type: 'playlist-added', playlistId: numId }
+      detail: { type: 'playlist-added', playlistId: id }
     })
   );
 }
 
-/**
- * List all offline playlists and their tracks
- */
 export async function listOfflinePlaylists() {
-  const manifest = (await getLibrarySnapshot('offline_playlists_manifest')) || [];
-  const validPlaylists = [];
-
-  for (const item of manifest) {
-    const full = await getLibrarySnapshot(`playlist_${item.id}`);
-    if (full) {
-      validPlaylists.push(full);
-    } else {
-      validPlaylists.push(item);
-    }
-  }
-
-  return validPlaylists;
+  return (await getLibrarySnapshot(manifestKey)) || [];
 }
 
-/**
- * Delete an offline playlist from the manifest, optionally deleting its tracks
- */
+/** Drop this association, and only prune audio no other offline collection or single download uses. */
 export async function deleteOfflinePlaylist(playlistId, deleteTracks = false) {
-  const numId = Number(playlistId);
-  const manifest = (await getLibrarySnapshot('offline_playlists_manifest')) || [];
-  const updated = manifest.filter((p) => Number(p.id) !== numId);
-  await saveLibrarySnapshot('offline_playlists_manifest', updated);
-
-  if (deleteTracks) {
-    const tracks = await listOfflineTracks();
-    for (const t of tracks) {
-      if (t.playlist_ids && t.playlist_ids.includes(numId)) {
-        await deleteOfflineTrack(t.id || t.db_id);
-      }
+  const id = Number(playlistId);
+  const username = window.USER_DATA?.username;
+  if (!username || !id) return;
+  const db = await getDB();
+  const tx = db.transaction(['library_snapshots', 'tracks', 'audio'], 'readwrite');
+  const finished = transactionDone(tx);
+  const snapshots = tx.objectStore('library_snapshots');
+  const tracks = tx.objectStore('tracks');
+  const removedAudio = [];
+  const current = snapshots.get(JSON.stringify([username, manifestKey]));
+  current.onsuccess = () => {
+    const remaining = (current.result?.payload || []).filter((entry) => Number(entry.id) !== id);
+    snapshots.put(snapshotRecord(username, manifestKey, remaining));
+    const legacyReferences = new Map();
+    function detachTracks() {
+      const records = tracks.openCursor();
+      records.onsuccess = () => {
+        const cursor = records.result;
+        if (!cursor) return;
+        const track = cursor.value;
+        if (track.playlist_ids?.some((playlist) => Number(playlist) === id)) {
+          track.playlist_ids = [
+            ...new Set([
+              ...track.playlist_ids.map(Number).filter((playlist) => playlist !== id),
+              ...(legacyReferences.get(track.track_id) || [])
+            ])
+          ];
+          delete track.playlist_names?.[id];
+          if (deleteTracks && !track.playlist_ids.length && !track.is_single) {
+            cursor.delete();
+            tx.objectStore('audio').delete(track.track_id);
+            removedAudio.push(track.track_id);
+          } else {
+            cursor.update(track);
+          }
+        }
+        cursor.continue();
+      };
     }
-  }
-
+    if (!deleteTracks || !remaining.length) {
+      detachTracks();
+      return;
+    }
+    // Older versions skipped registering tracks already saved through another playlist.
+    let waiting = remaining.length;
+    for (const entry of remaining) {
+      const snapshot = snapshots.get(JSON.stringify([username, `playlist_${entry.id}`]));
+      snapshot.onsuccess = () => {
+        for (const track of snapshot.result?.payload?.tracks || []) {
+          const trackId = Number(track.db_id || track.track_id || track.id);
+          if (!legacyReferences.has(trackId)) legacyReferences.set(trackId, []);
+          legacyReferences.get(trackId).push(Number(entry.id));
+        }
+        if (--waiting === 0) detachTracks();
+      };
+    }
+  };
+  await finished;
+  for (const trackId of removedAudio) _offlineTrackIdSet.delete(trackId);
   window.dispatchEvent(
     new CustomEvent('aoede:offline-changed', {
-      detail: { type: 'playlist-removed', playlistId: numId }
+      detail: { type: 'playlist-removed', playlistId: id }
     })
   );
 }
@@ -507,28 +544,10 @@ export async function deleteOfflineTrack(trackId) {
 /**
  * Calculate total offline storage usage and quota estimate
  */
-export async function getStorageUsage() {
-  let bytesUsed = 0;
-  let trackCount = 0;
-
-  try {
-    const db = await getDB();
-    const tracks = await new Promise((resolve) => {
-      const tx = db.transaction('tracks', 'readonly');
-      const req = tx.objectStore('tracks').getAll();
-      req.onsuccess = () => resolve(req.result || []);
-      req.onerror = () => resolve([]);
-    });
-
-    for (const t of tracks) {
-      if (t && t.status === 'complete') {
-        trackCount++;
-        bytesUsed += Number(t.size_bytes || 0);
-      }
-    }
-  } catch (err) {
-    console.warn('[OFFLINE-STORE] getStorageUsage error:', err);
-  }
+export async function getStorageUsage(tracks = null) {
+  if (!tracks) tracks = await listOfflineTracks().catch(() => []);
+  const trackCount = tracks.length;
+  const bytesUsed = tracks.reduce((bytes, track) => bytes + (Number(track.offline_record?.size_bytes) || 0), 0);
 
   let quotaBytes = null;
   let usagePercent = null;
@@ -559,6 +578,9 @@ export async function getStorageUsage() {
  * Clear all offline stored data (used on explicit logout or user action)
  */
 export async function clearOfflineData() {
+  downloadGeneration++;
+  for (const { controller } of pendingDownloads.values()) controller.abort();
+  pendingDownloads.clear();
   const db = await getDB();
   await new Promise((resolve, reject) => {
     const tx = db.transaction(['tracks', 'audio', 'library_snapshots', 'pending_actions'], 'readwrite');
@@ -588,12 +610,7 @@ export async function saveLibrarySnapshot(snapshotName, payload, serverVersion =
   if (!snapshotName || !username) return;
   try {
     const db = await getDB();
-    const record = {
-      snapshot_name: JSON.stringify([username, snapshotName]),
-      payload,
-      updated_at: Date.now(),
-      server_version: serverVersion
-    };
+    const record = snapshotRecord(username, snapshotName, payload, serverVersion);
     await new Promise((resolve, reject) => {
       const tx = db.transaction('library_snapshots', 'readwrite');
       const req = tx.objectStore('library_snapshots').put(record);

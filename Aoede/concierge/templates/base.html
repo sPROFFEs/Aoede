@@ -644,22 +644,8 @@
                 return;
             }
 
-            // Not on the search view → swap to it (instantly, no loader)
-            // and trigger the search after the chips/results have rendered.
-            if (typeof window.loadView === 'function') {
-                window.loadView('search');
-                let attempts = 0;
-                const trigger = () => {
-                    if (document.getElementById('search-results')) {
-                        if (typeof window.handleSearch === 'function') {
-                            window.handleSearch(v);
-                        }
-                        return;
-                    }
-                    if (++attempts < 30) setTimeout(trigger, 25);
-                };
-                setTimeout(trigger, 25);
-            }
+            // The search view reads the seeded input and schedules the query.
+            window.loadView?.('search', null, { debounceSearch: true });
         };
     </script>
     <script type="module" src="/assets/js/main.js?v={{ static_v }}"></script>

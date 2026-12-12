@@ -246,32 +246,41 @@ async def list_rooms(request: Request, db: Session = Depends(get_db)):
     local_rooms = db.query(database.PartyRoom).order_by(database.PartyRoom.created_at.desc()).all()
     out = [_room_payload(room, user, include_queue=False) for room in local_rooms]
 
-    # Query active federated rooms from enabled peers
     peers = db.query(database.FederatedInstance).filter(database.FederatedInstance.enabled.is_(True)).all()
-    for p in peers:
+    slots = asyncio.Semaphore(6)
+
+    async def remote_rooms(peer):
         try:
-            headers = {"User-Agent": "Aoede-Federation/1.0"}
-            if p.api_token:
-                headers["Authorization"] = f"Bearer {p.api_token}"
-            async with federation_service._client(p.api_token) as client:
-                client.timeout = httpx.Timeout(3.0)
+            async with asyncio.timeout(3), slots, federation_service._client(peer.api_token) as client:
                 status, data = await federation_service._fetch_json_bounded(
-                    client, f"{p.base_url.rstrip('/')}/api/federation/parties"
+                    client, f"{peer.base_url.rstrip('/')}/api/federation/parties"
                 )
-            if status == 200 and isinstance(data, dict):
-                for r in data.get("rooms", []):
-                    r["id"] = int(r["id"])
-                    if r["id"] <= 0:
-                        continue
-                    r["is_remote_federated"] = True
-                    r["remote_instance_id"] = p.id
-                    r["remote_instance_name"] = p.name
-                    r["remote_base_url"] = p.base_url
-                    r["is_owner"] = False
-                    r["can_add_songs"] = bool(r.get("allow_guests_queue"))
-                    out.append(r)
         except Exception:
-            continue
+            return []
+        rooms = data.get("rooms") if status == 200 and isinstance(data, dict) else None
+        return rooms if isinstance(rooms, list) else []
+
+    # One deadline for discovery, even when several peers are unreachable.
+    results = await asyncio.gather(*(remote_rooms(peer) for peer in peers))
+    for peer, rooms in zip(peers, results, strict=True):
+        for room in rooms:
+            try:
+                room_id = int(room["id"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if room_id > 0:
+                out.append(
+                    {
+                        **room,
+                        "id": room_id,
+                        "is_remote_federated": True,
+                        "remote_instance_id": peer.id,
+                        "remote_instance_name": peer.name,
+                        "remote_base_url": peer.base_url,
+                        "is_owner": False,
+                        "can_add_songs": bool(room.get("allow_guests_queue")),
+                    }
+                )
 
     return JSONResponse({"rooms": out})
 

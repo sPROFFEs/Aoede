@@ -294,3 +294,63 @@ def test_host_deletes_federated_room_and_disconnects_remote_listener(db_session,
     asyncio.run(scenario())
     assert db_session.query(database.PartyRoom).filter_by(id=room_id).count() == 0
     assert db_session.query(database.PartyRoomFederatedPeer).filter_by(room_id=room_id).count() == 0
+
+
+def test_room_listing_keeps_local_and_healthy_rooms_when_a_peer_stalls(db_session, monkeypatch):
+    owner, _, _, local = _room_fixture(db_session)
+    peers = [
+        database.FederatedInstance(name=name, base_url=f"https://{name}.example", enabled=True)
+        for name in ("slow", "fast")
+    ]
+    db_session.add_all(peers)
+    db_session.flush()
+    routes = _load_party_router_module()
+    monkeypatch.setattr(party_service, "hub", _hub_for(db_session))
+    monkeypatch.setattr(routes, "get_current_user_safe", lambda *_: owner)
+
+    async def scenario():
+        fast_peer_finished = asyncio.Event()
+        transport = httpx.MockTransport(lambda request: httpx.Response(200))
+        monkeypatch.setattr(routes.federation_service, "_client", lambda _: httpx.AsyncClient(transport=transport))
+
+        async def bounded(_client, url):
+            if "slow.example" in url:
+                await fast_peer_finished.wait()
+                raise httpx.ReadTimeout("peer unavailable")
+            fast_peer_finished.set()
+            return 200, {"rooms": [None, {"id": "invalid"}, {"id": "7", "allow_guests_queue": True}]}
+
+        monkeypatch.setattr(routes.federation_service, "_fetch_json_bounded", bounded)
+        request = routes.Request({"type": "http", "method": "GET", "path": "/api/party/rooms", "headers": []})
+        response = await asyncio.wait_for(routes.list_rooms(request, db_session), timeout=1)
+        rooms = json.loads(response.body)["rooms"]
+        assert [room["id"] for room in rooms] == [local.id, 7]
+        assert rooms[1]["remote_instance_id"] == peers[1].id
+        assert rooms[1]["can_add_songs"] is True
+
+    asyncio.run(scenario())
+
+
+def test_federation_error_status_does_not_read_the_peer_body():
+    import federation_service
+
+    class Unreadable(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            assert False, "The error body must not be read"
+            yield b""
+
+        async def aclose(self):
+            self.closed = True
+
+    async def scenario():
+        stream = Unreadable()
+        transport = httpx.MockTransport(lambda request: httpx.Response(503, stream=stream))
+        async with httpx.AsyncClient(transport=transport) as client:
+            assert await federation_service._fetch_json_bounded(
+                client, "https://peer.example/api/federation/parties"
+            ) == (503, None)
+        assert stream.closed
+
+    asyncio.run(scenario())

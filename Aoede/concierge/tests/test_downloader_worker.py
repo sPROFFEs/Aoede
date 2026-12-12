@@ -1,21 +1,14 @@
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import database
 import httpx
 import pytest
 
-# downloader_service imports the production Docker manager at module import time.
-# These unit tests exercise only downloader routing, so keep collection independent
-# from a running Docker socket.
-manager_stub = ModuleType("manager")
-manager_stub.invalidate_pool_status_cache = lambda: None
-manager_stub.get_pool_status = lambda _db: (0, 0, 0)
-sys.modules.setdefault("manager", manager_stub)
-
-import downloader_service
-import downloader_worker_client
+with patch("docker.from_env", return_value=MagicMock()):
+    import downloader_service
+    import downloader_worker_client
 
 
 def _manager(monkeypatch, mode: str):

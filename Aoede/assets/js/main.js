@@ -379,12 +379,9 @@ window.audioEngineSetCrossfade = audioEngine.setCrossfadeSeconds;
 
 window.startSearchAndDownload = async function (query) {
   if (!query) return;
+  const input = document.getElementById('topbar-search-input');
+  if (input) input.value = query;
   await views.loadView('search');
-  for (const id of ['topbar-search-input', 'm-search-input', 'search-input']) {
-    const input = document.getElementById(id);
-    if (input) input.value = query;
-  }
-  search.executeSearch(query);
 };
 
 // Admin — dynamically loaded for is_admin users only so non-admins don't

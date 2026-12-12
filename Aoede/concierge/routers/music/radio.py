@@ -28,7 +28,7 @@ RG_HEADERS = {
 
 
 async def fetch_saved_radios_for_user(user):
-    target_ip = manager.get_or_spawn_container(user.username)
+    target_ip = await manager.get_or_spawn_container_async(user.username)
     url = f"http://{target_ip}:4533/{user.username}/rest/getInternetRadioStations"
     params = {
         "u": user.username,
@@ -260,7 +260,7 @@ async def delete_saved_radio(radio_id: str, request: Request, db: Session = Depe
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
     try:
-        target_ip = manager.get_or_spawn_container(user.username)
+        target_ip = await manager.get_or_spawn_container_async(user.username)
         url = f"http://{target_ip}:4533/{user.username}/rest/deleteInternetRadioStation"
         params = {
             "u": user.username,

@@ -34,7 +34,8 @@ body {
     --mobile-player-height: 60px;
     --mobile-dock-gap: 8px;
     --mobile-player-space: 0px;
-    --mobile-bottom-clearance: calc(var(--mobile-nav-height) + var(--mobile-nav-offset) + var(--mobile-player-space) + 16px);
+    --mobile-dock-clearance: calc(var(--mobile-nav-height) + var(--mobile-nav-offset) + var(--mobile-player-space));
+    --mobile-bottom-clearance: calc(var(--mobile-dock-clearance) + 16px);
 }
 
 .app-layout {
@@ -202,11 +203,12 @@ body.has-player {
 /* ── 4. View content — scrollable, bottom-padded ─────────────────── */
 
 .view-content {
-    padding: 0 16px var(--mobile-bottom-clearance) !important;
+    padding: 0 16px 16px !important;
+    margin-bottom: var(--mobile-dock-clearance);
     overflow-y: auto;
     flex: 1;
     min-height: 0;
-    scroll-padding-bottom: var(--mobile-bottom-clearance);
+    scroll-padding-bottom: 16px;
 }
 
 /* One shared gutter also covers async Home shelves, offline downloads and
@@ -839,13 +841,15 @@ body, .main-view, .view-content { background: #121212 !important; }
  * screen on mobile — no override needed beyond what already exists. */
 
 /* Secondary actions stay reachable without squeezing the page title. */
-.m-topbar-more { position: relative; }
 .m-topbar-more > summary { list-style: none; }
 .m-topbar-more > summary::-webkit-details-marker { display: none; }
 .m-topbar-more[open] > summary { background: var(--surface-2); }
 .m-more-panel {
-    position: absolute; top: calc(100% + 8px); right: 0;
+    position: absolute; top: calc(100% + 8px); inset-inline-end: 8px;
     width: min(280px, calc(100vw - 32px)); padding: 6px;
+    max-height: calc(100dvh - var(--safe-area-top, 0px) - var(--safe-area-bottom, 0px) - 80px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     border: 1px solid var(--border-strong); border-radius: 16px;
     background: var(--surface-1); color: var(--text-main);
     box-shadow: 0 12px 36px #0005;
@@ -861,7 +865,7 @@ body, .main-view, .view-content { background: #121212 !important; }
 .m-more-panel .m-badge { position: static; margin-inline-start: auto; flex-shrink: 0; }
 .modal-overlay { padding-inline: 0; padding-bottom: 0; }
 .modal-overlay > .modal:not(.create-menu) { border-radius: 20px 20px 0 0 !important; }
-html[data-keyboard="open"] body { --mobile-bottom-clearance: 16px; }
+html[data-keyboard="open"] body { --mobile-dock-clearance: 0px; }
 html[data-keyboard="open"] :is(.m-bottom-nav, .player-footer) { display: none !important; }
 
 /* A header blur clips its popup's backdrop; regular material keeps text readable. */

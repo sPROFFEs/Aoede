@@ -112,6 +112,8 @@ async def _fetch_json_bounded(
 
     buf = bytearray()
     async with client.stream("GET", url, params=params) as resp:
+        if resp.status_code != 200:
+            return resp.status_code, None
         async for chunk in resp.aiter_bytes(64 * 1024):
             buf.extend(chunk)
             if len(buf) > MAX_RESPONSE_BYTES:
@@ -121,8 +123,6 @@ async def _fetch_json_bounded(
                     MAX_RESPONSE_BYTES,
                 )
                 return resp.status_code, None
-        if resp.status_code != 200:
-            return resp.status_code, None
 
     try:
         return 200, json.loads(buf.decode("utf-8", errors="replace"))

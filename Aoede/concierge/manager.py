@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import socket
@@ -6,6 +7,7 @@ import time
 
 import docker
 from aoede_config import settings
+from starlette.concurrency import run_in_threadpool
 
 client = docker.from_env()
 DATA_ROOT = f"{settings.MUSIC_ROOT}"  # Ruta interna del contenedor (/saas-data/users)
@@ -15,6 +17,7 @@ logger = logging.getLogger(__name__)
 # Avoids saturating the system with constant Health Checks
 # Estructura: { "username": ("172.xx.xx.xx", timestamp) }
 ip_cache = {}
+_navidrome_starting: dict[str, asyncio.Task[str]] = {}
 _pool_status_lock = threading.Lock()
 _pool_refresh_lock = threading.Lock()
 _pool_status_cache = {
@@ -61,28 +64,28 @@ def wait_for_port(ip, port, timeout=15):
     return False
 
 
-def get_or_spawn_container(username: str):
-    # 1. CHECK CACHE: If we have it and it's less than 5 min old, return directly
-    if username in ip_cache:
-        ip, timestamp = ip_cache[username]
-        if time.time() - timestamp < 300:
-            # Additional check: Does the container still exist?
-            try:
-                client.containers.get(f"navidrome-{username}")
-                return ip
-            except:
-                del ip_cache[username]  # Stale cache, delete.
+def _navidrome_ip(container) -> str:
+    networks = container.attrs["NetworkSettings"]["Networks"]
+    network = networks.get("aoede-global") or next(iter(networks.values()), {})
+    return network.get("IPAddress", "")
 
+
+def get_or_spawn_container(username: str) -> str:
     container_name = f"navidrome-{username}"
+    cached = ip_cache.get(username)
 
     try:
         container = client.containers.get(container_name)
         if container.status != "running":
+            ip_cache.pop(username, None)
             container.start()
             # Wait a bit for it to start if it was stopped
             time.sleep(1)
+        elif cached and time.time() - cached[1] < 300 and _navidrome_ip(container) == cached[0]:
+            return cached[0]
 
     except docker.errors.NotFound:
+        ip_cache.pop(username, None)
         logger.info("Creating Navidrome container for %s", username)
         container = client.containers.run(
             image=settings.NAVIDROME_IMAGE,
@@ -119,13 +122,10 @@ def get_or_spawn_container(username: str):
 
     # Reload info to get updated IP
     container.reload()
-    # Automatically detect network (in case name changes)
-    networks = container.attrs["NetworkSettings"]["Networks"]
-    if "aoede-global" in networks:
-        ip_address = networks["aoede-global"]["IPAddress"]
-    else:
-        # Fallback: pick the first network found
-        ip_address = list(networks.values())[0]["IPAddress"]
+    ip_address = _navidrome_ip(container)
+    if not ip_address:
+        ip_cache.pop(username, None)
+        raise RuntimeError("Navidrome has no network address.")
 
     # 2. HEALTH CHECK (Only if not in cache or just started)
     if wait_for_port(ip_address, 4533):
@@ -134,6 +134,22 @@ def get_or_spawn_container(username: str):
         return ip_address
     else:
         raise Exception(f"Navidrome at {ip_address} did not respond after 15s. Check logs.")
+
+
+async def get_or_spawn_container_async(username: str) -> str:
+    task = _navidrome_starting.get(username)
+    if task is None:
+        task = asyncio.create_task(run_in_threadpool(get_or_spawn_container, username))
+        _navidrome_starting[username] = task
+
+        def finish(completed):
+            _navidrome_starting.pop(username, None)
+            if not completed.cancelled():
+                completed.exception()
+
+        task.add_done_callback(finish)
+    # A caller navigating away must not cancel the shared container startup.
+    return await asyncio.shield(task)
 
 
 def stop_user_container(username: str):
@@ -148,14 +164,12 @@ def stop_user_container(username: str):
         logger.info("Removing container %s", container_name)
         container.remove()
 
-        # Limpiar caché si existe
-        if username in ip_cache:
-            del ip_cache[username]
-
     except docker.errors.NotFound:
         pass  # Ya no existe
     except Exception as e:
         logger.warning("Failed to remove container %s: %s", container_name, e)
+    finally:
+        ip_cache.pop(username, None)
 
 
 def get_dir_size(path):

@@ -47,6 +47,11 @@ normal.finish();
 await pending;
 assert.deepEqual(normal.locations, ['https://example.com:8443/aoede']);
 
+const bareServer = launch({ failWrite: true });
+await flush();
+await bareServer.context.loadServer('EXAMPLE.com:8443/aoede');
+assert.deepEqual(bareServer.locations, ['https://example.com:8443/aoede']);
+
 for (const url of ['javascript:alert(1)', 'file:///x', 'https://user:secret@example.com', 'https://example.com:70000', 'https://example.com?token=x']) {
   const p = launch();
   await flush();

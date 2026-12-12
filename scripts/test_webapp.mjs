@@ -5,13 +5,17 @@ import vm from 'node:vm';
 
 const listeners = new Map();
 const stores = new Map();
+let beforeCachePut;
 const key = (request) => new URL(typeof request === 'string' ? request : request.url, 'https://aoede.test').href;
 const caches = {
   async open(name) {
     if (!stores.has(name)) stores.set(name, new Map());
     const store = stores.get(name);
     return {
-      async put(request, response) { store.set(key(request), response.clone()); },
+      async put(request, response) {
+        if (beforeCachePut) await beforeCachePut();
+        store.set(key(request), response.clone());
+      },
       async match(request) { return store.get(key(request))?.clone(); },
       async delete(request) { return store.delete(key(request)); },
       async keys() { return [...store.keys()].map(url => ({ url })); }
@@ -74,6 +78,24 @@ assert.equal(await (await event('fetch', request('/', 'navigate'))).text(), 'mus
 for (const path of ['/assets/css/theme_glass.css', '/assets/css/theme_vitrine.css', '/assets/css/theme_vice.css', '/assets/img/vice-palms.svg', '/assets/fonts/vice-display.ttf', '/assets/js/modules/appearance.js']) {
   assert.equal(await (await event('fetch', request(`${path}?v=new-release`))).text(), 'asset');
 }
+let finishCacheWrite;
+fetcher = async () => new Response('asset');
+beforeCachePut = () => new Promise(resolve => { finishCacheWrite = resolve; });
+const pendingWrites = [];
+let renderAsset;
+listeners.get('fetch')({
+  request: request('/assets/css/ui_player.css?v=slow-disk'),
+  waitUntil: (write) => pendingWrites.push(write),
+  respondWith: (response) => { renderAsset = response; }
+});
+await new Promise(setImmediate);
+const earlyAsset = await Promise.race([renderAsset, new Promise(resolve => setImmediate(resolve))]);
+assert.equal(await earlyAsset?.text(), 'asset');
+assert.equal(pendingWrites.length, 1);
+finishCacheWrite();
+beforeCachePut = null;
+await Promise.all(pendingWrites);
+fetcher = async () => { throw new TypeError('offline'); };
 const wallpaper = request('/assets/video/vice-sunset.mp4');
 wallpaper.headers.set('range', 'bytes=1-3');
 const partial = await event('fetch', wallpaper);
@@ -130,7 +152,13 @@ const bodyHandlers = new Map();
 let settingsMounts = 0;
 let navigation;
 let homeRecommendations;
+let fetchRecommendations = async () => {
+  if (!homeRecommendations) throw Error('Feed unavailable');
+  return homeRecommendations;
+};
 let savedHome;
+let favoriteIds, userCollections, userDataStale;
+const snapshots = new Map();
 let homeWrapped = { year: 2026, enabled: true, visible: true };
 let pendingRooms = null;
 let pendingDiscovery, pendingArtist, pendingProfile;
@@ -177,11 +205,14 @@ const context = vm.createContext({ window, document, console, URL, AbortControll
   fetch: (...args) => fetchView(...args) });
 const module = new vm.SourceTextModule(await readFile(new URL('../Aoede/assets/js/modules/views.js', import.meta.url), 'utf8'), { context });
 await module.link(name => {
-  const values = name === './state.js' ? { isSidebarOpen: true, toggleSidebar() { sidebarCloses++; }, setCurrentViewName() { navigationRevision++; }, viewGuard() { const revision = navigationRevision; return () => revision === navigationRevision; }, setCurrentViewParam() {}, setCurrentViewList() {}, recentPlaylists: [], recentMixes: [], recentRadios: [] }
+  const values = name === './state.js' ? { API: '/api', isSidebarOpen: true, toggleSidebar() { sidebarCloses++; }, setCurrentViewName() { navigationRevision++; }, viewGuard() { const revision = navigationRevision; return () => revision === navigationRevision; }, setCurrentViewParam() {}, setCurrentViewList() {}, recentPlaylists: [], recentMixes: [], recentRadios: [], setUserFavorites(value) { favoriteIds = Array.from(value); }, setUserPlaylists(value) { userCollections = value; } }
     : name === './ui.js' ? { initSettingsTabs() { settingsMounts++; }, escHtml: String, t: (_, fallback) => fallback, getGreeting: () => 'Hello', homeTabsBar: () => '', refreshIcons() {} }
-    : name === './api.js' ? { fetchRecommendations: async () => { if (!homeRecommendations) throw Error('Feed unavailable'); return homeRecommendations; }, fetchMixes: async () => [], fetchWrapped: async (year, options) => { homeCalls.push(options); return homeWrapped; }, fetchDiscoveryFeed: (...args) => { discoveryCalls.push(args); return pendingDiscovery; }, fetchArtist: () => pendingArtist, fetchUserProfile: () => pendingProfile }
+    : name === './api.js' ? { fetchRecommendations: (...args) => fetchRecommendations(...args), fetchMixes: async () => [], fetchWrapped: async (year, options) => { homeCalls.push(options); return homeWrapped; }, fetchDiscoveryFeed: (...args) => { discoveryCalls.push(args); return pendingDiscovery; }, fetchArtist: () => pendingArtist, fetchUserProfile: () => pendingProfile }
     : name === './party.js' ? { fetchRooms: () => pendingRooms || Promise.resolve([]), renderHomeShelf: () => '<section>Parties</section>' }
-    : name === './offline_store.js' ? { saveLibrarySnapshot(key, value) { if (key === 'home_feed') savedHome = value; }, getLibrarySnapshot: async () => savedHome ?? ({ wrapped: { year: 2025 } }) }
+    : name === './offline_store.js' ? { saveLibrarySnapshot(key, value) { if (key === 'home_feed') savedHome = value; else snapshots.set(key, value); }, getLibrarySnapshot: async (key) => key === 'home_feed' ? savedHome ?? ({ wrapped: { year: 2025 } }) : snapshots.get(key) }
+    : name === './sync.js' ? { setSyncHandlers() {}, startHeartbeatSync() {}, markUserDataStale() { userDataStale = true; } }
+    : name === './search.js' ? { cancelSearch() {} }
+    : name === './library.js' ? { cancelLibraryRequest() {} }
     : name === './appearance.js' ? { syncThemeControls() {} }
     : name === './system_monitor.js' ? { initSystemMonitor() {} }
     : name === './admin_downloads.js' ? { initDownloadManager() {} } : {};
@@ -274,6 +305,39 @@ await fastHome;
 assert.equal(container.innerHTML, errorHtml); // Late Home feeds cannot replace settings either.
 pendingRooms = null;
 console.log('PASS: immediate Home, independent shelves, stale navigation protection and actionable page retry.');
+
+savedHome = { sections: [{ title: 'Cached while the server is slow', items: [] }] };
+let shelfSignal;
+fetchRecommendations = ({ signal }) => new Promise((_, reject) => {
+  shelfSignal = signal;
+  signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+});
+const slowHome = module.namespace.loadView('home');
+await new Promise(setImmediate);
+assert.match(container.innerHTML, /Cached while the server is slow/);
+await module.namespace.loadView('settings_user');
+assert.equal(shelfSignal.aborted, true);
+await slowHome;
+
+snapshots.set('favorites', [{ id: 8 }]);
+let answerFavorites;
+fetchView = async path => path.endsWith('/favorites')
+  ? new Promise(resolve => { answerFavorites = resolve; })
+  : path.endsWith('/playlists')
+    ? new Response('[{"id": 9}]')
+    : new Response('', { status: 503 });
+const userData = module.namespace.loadUserData();
+const getById = document.getElementById;
+document.getElementById = (id) => id === 'sidebar-items' ? null : getById(id);
+assert.equal(module.namespace.loadUserData(), userData); // Startup and reconnection share in-flight reads.
+await new Promise(setImmediate);
+assert.equal(userCollections[0].id, 9); // The collection paints while favorites are pending.
+answerFavorites(new Response('<html>Gateway error</html>', { status: 503 }));
+await userData;
+document.getElementById = getById;
+assert.deepEqual(favoriteIds, [8]);
+assert.equal(userDataStale, true);
+console.log('PASS: cached shelves paint before slow feeds and a partial library failure heals on heartbeat.');
 context.DOMParser = class {
   parseFromString() {
     return { getElementById: () => ({ childNodes: ['Help content'] }),
@@ -389,6 +453,12 @@ assert.equal(playlistRequests, 2);
 assert.equal(stateModule.namespace.lastSyncVersion, 2);
 assert.equal(stateModule.namespace.userPlaylists[0].id, 4);
 console.log('PASS: a playlist 503 leaves the revision pending and a stalled offline write does not block reads.');
+syncModule.namespace.markUserDataStale();
+stateModule.namespace.setLastSyncVersion(null);
+await syncModule.namespace.checkSyncState();
+assert.equal(playlistRequests, 3); // Reconcile a failed startup even when no revision was ever seen.
+await syncModule.namespace.checkSyncState();
+assert.equal(playlistRequests, 3);
 
 // Deferred actions keep their account and order; a 401/503 cannot discard changes.
 const actions = [

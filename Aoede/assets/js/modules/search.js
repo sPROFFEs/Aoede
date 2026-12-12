@@ -11,6 +11,12 @@ export { previewImport as previewCollectionImport } from './collections.js';
 
 export let collectionSearchEnabled = false;
 
+export function cancelSearch() {
+  if (state.searchDebounce) clearTimeout(state.searchDebounce);
+  state.setSearchDebounce(null);
+  state.searchAbortController?.abort();
+}
+
 export function setCollectionSearch(enabled) {
   collectionSearchEnabled = Boolean(enabled);
   if (collectionSearchEnabled && !['all', 'spotify', 'youtube'].includes(state.currentSource)) {
@@ -21,8 +27,6 @@ export function setCollectionSearch(enabled) {
       chip.setAttribute('aria-pressed', String(active));
     });
   }
-  if (state.searchDebounce) clearTimeout(state.searchDebounce);
-  state.setSearchDebounce(null);
   return executeSearch(
     (
       document.getElementById('topbar-search-input')?.value ||
@@ -35,7 +39,7 @@ export function setCollectionSearch(enabled) {
 // === SEARCH INPUT HANDLER ===
 
 export function handleSearch(val) {
-  if (state.searchDebounce) clearTimeout(state.searchDebounce);
+  cancelSearch();
   state.setSearchDebounce(
     setTimeout(() => {
       // Previously `query.length > 1` silently skipped single-character
@@ -49,12 +53,6 @@ export function handleSearch(val) {
 // === SOURCE SELECTION ===
 
 export function setSource(el, src) {
-  // The chip click is the user's explicit signal — cancel any pending
-  // debounced search from typing so we don't fire two redundant requests.
-  if (state.searchDebounce) {
-    clearTimeout(state.searchDebounce);
-    state.setSearchDebounce(null);
-  }
   state.setCurrentSource(src);
   if (!['all', 'spotify', 'youtube'].includes(src)) {
     collectionSearchEnabled = false;
@@ -116,26 +114,21 @@ function userProfileCard(u) {
 }
 
 export async function executeSearch(query) {
+  cancelSearch();
   const results = document.getElementById('search-results');
   if (!results) return;
 
-  // Always abort the previous in-flight search before starting a new one.
-  if (state.searchAbortController) {
-    try {
-      state.searchAbortController.abort();
-    } catch (_) {
-      /* noop */
-    }
-  }
   const controller = new AbortController();
   state.setSearchAbortController(controller);
+  const isCurrent = () =>
+    state.searchAbortController === controller && results === document.getElementById('search-results');
 
   // If source is 'users', list all server users if empty query or filter by name
   if (state.currentSource === 'users') {
     results.classList.add('search-results-fetching');
     try {
       const allUsers = await api.fetchUsersList();
-      if (controller.signal.aborted || state.searchAbortController !== controller) return;
+      if (controller.signal.aborted || !isCurrent()) return;
 
       const filtered = query
         ? allUsers.filter((u) =>
@@ -164,7 +157,7 @@ export async function executeSearch(query) {
       }
       if (window.lucide?.createIcons) lucide.createIcons();
     } catch (e) {
-      if (e.name !== 'AbortError') {
+      if (e.name !== 'AbortError' && !controller.signal.aborted && isCurrent()) {
         renderResults(
           results,
           `<div class="empty-state" style="color:#e74c3c;">${ui.t('library.error', 'Failed to load users.')}</div>`
@@ -181,6 +174,7 @@ export async function executeSearch(query) {
 
   // Empty query for audio search: render help state
   if (!query) {
+    state.setSearchAbortController(null);
     results.classList.remove('search-results-fetching');
     renderResults(
       results,
@@ -209,23 +203,21 @@ export async function executeSearch(query) {
     renderResults(results, '');
   }
 
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 12000);
   try {
     const collectionMode = collectionSearchEnabled;
     const url = `${state.API}/${collectionMode ? 'collections/search' : 'search'}?q=${encodeURIComponent(query)}&source=${encodeURIComponent(state.currentSource)}`;
 
-    // In 'all' mode, also search server users in parallel
-    const [searchRes, usersList] = await Promise.all([
-      fetch(url, { signal: controller.signal }),
-      !collectionMode && state.currentSource === 'all' ? api.fetchUsersList().catch(() => []) : Promise.resolve([])
-    ]);
-    if (
-      controller.signal.aborted ||
-      state.searchAbortController !== controller ||
-      results !== document.getElementById('search-results')
-    )
-      return;
+    const usersRequest = !collectionMode && state.currentSource === 'all' ? api.fetchUsersList().catch(() => []) : null;
+    const searchRes = await fetch(url, { signal: controller.signal });
+    if (controller.signal.aborted || !isCurrent()) return;
 
     if (!searchRes.ok && !collectionMode) {
+      state.setCurrentViewList([]);
       const msg =
         searchRes.status === 401
           ? 'Your session expired. Reload the page to log in.'
@@ -237,12 +229,8 @@ export async function executeSearch(query) {
     }
 
     const data = collectionMode ? await collections.readResponse(searchRes) : await searchRes.json();
-    if (
-      controller.signal.aborted ||
-      state.searchAbortController !== controller ||
-      results !== document.getElementById('search-results')
-    )
-      return;
+    if (controller.signal.aborted || !isCurrent()) return;
+    clearTimeout(timer);
 
     if (collectionMode) {
       state.setCurrentViewList([]);
@@ -252,13 +240,26 @@ export async function executeSearch(query) {
       return;
     }
 
-    const matchingUsers = (usersList || []).filter((u) =>
-      `${u.username} ${u.fed_instance_name || ''}`.toLowerCase().includes(query.toLowerCase())
+    const found = Array.isArray(data) ? data : [];
+    state.setCurrentViewList(found);
+    renderResults(
+      results,
+      `<div data-matching-profiles></div>${found.length ? `<div class="track-list"><div class="track-row header"><div class="track-num">${ui.t('search.col_number', '#')}</div><div>${ui.t('search.col_title', 'Title')}</div><div>${ui.t('search.col_source', 'Source')}</div><div></div><div></div></div>${found.map((item, i) => (window.createTrackRow ? window.createTrackRow(item, i) : '')).join('')}</div>` : `<div class="empty-state" data-no-tracks><p>${ui.t('search.no_results', 'No results found in your library or remote sources.')}</p></div>`}`
     );
+    results.classList.remove('search-results-fetching');
+    ui.refreshIcons(results);
 
-    let usersSectionHtml = '';
-    if (matchingUsers.length > 0) {
-      usersSectionHtml = `
+    if (usersRequest) {
+      const usersList = await usersRequest;
+      if (controller.signal.aborted || !isCurrent()) return;
+      const matchingUsers = usersList.filter(
+        (u) =>
+          typeof u?.username === 'string' &&
+          `${u.username} ${u.fed_instance_name || ''}`.toLowerCase().includes(query.toLowerCase())
+      );
+      if (!matchingUsers.length) return;
+      const profiles = results.querySelector('[data-matching-profiles]');
+      profiles.innerHTML = `
         <div class="shelf-section" style="margin-bottom: 24px;">
           <div class="shelf-header">
             <h2 class="shelf-title">${ui.t('search.matching_profiles', 'Matching Profiles')}</h2>
@@ -267,39 +268,20 @@ export async function executeSearch(query) {
             ${matchingUsers.slice(0, 4).map(userProfileCard).join('')}
           </div>
         </div>`;
+      const empty = results.querySelector('[data-no-tracks] p');
+      if (empty) empty.textContent = ui.t('search.no_tracks', 'No matching audio tracks found.');
+      ui.refreshIcons(profiles);
     }
-
-    if (!Array.isArray(data) || data.length === 0) {
-      if (matchingUsers.length > 0) {
-        renderResults(
-          results,
-          `${usersSectionHtml}<div class="empty-state"><p>${ui.t('search.no_tracks', 'No matching audio tracks found.')}</p></div>`
-        );
-      } else {
-        renderResults(
-          results,
-          `<div class="empty-state"><p>${ui.t('search.no_results', 'No results found in your library or remote sources.')}</p></div>`
-        );
-      }
-      state.setCurrentViewList([]);
-      if (window.lucide?.createIcons) lucide.createIcons();
-      return;
-    }
-
-    state.setCurrentViewList(data);
-    renderResults(
-      results,
-      `${usersSectionHtml}<div class="track-list"><div class="track-row header"><div class="track-num">${ui.t('search.col_number', '#')}</div><div>${ui.t('search.col_title', 'Title')}</div><div>${ui.t('search.col_source', 'Source')}</div><div></div><div></div></div>${data.map((item, i) => (window.createTrackRow ? window.createTrackRow(item, i) : '')).join('')}</div>`
-    );
-    if (window.lucide?.createIcons) lucide.createIcons();
   } catch (e) {
-    if (e.name === 'AbortError' || controller.signal.aborted || state.searchAbortController !== controller) return;
+    if (!isCurrent() || (controller.signal.aborted && !timedOut)) return;
+    state.setCurrentViewList([]);
     console.error('[SEARCH] Error:', e);
-    renderResults(
-      results,
-      `<div class="empty-state" style="color:#e74c3c;">Error: ${ui.escHtml(e.message || 'Unknown error')}</div>`
-    );
+    const message = timedOut
+      ? ui.t('common.request_timeout', 'The server took too long to respond.')
+      : e.message || 'Search failed.';
+    renderResults(results, `<div class="empty-state" role="alert" style="color:#e74c3c;">${ui.escHtml(message)}</div>`);
   } finally {
+    clearTimeout(timer);
     if (state.searchAbortController === controller) {
       state.setSearchAbortController(null);
       results.classList.remove('search-results-fetching');

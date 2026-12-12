@@ -1,5 +1,6 @@
 from collections.abc import Callable, Collection
 from contextvars import ContextVar
+from time import perf_counter
 from urllib.parse import urlsplit
 
 from starlette.datastructures import MutableHeaders
@@ -48,6 +49,7 @@ class RequestContextMiddleware:
             await self.app(scope, receive, send)
             return
 
+        started = perf_counter()
         received_bytes = 0
 
         async def bounded_receive():
@@ -76,6 +78,7 @@ class RequestContextMiddleware:
         async def send_with_security_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
+                headers.append("Server-Timing", f"aoede;dur={(perf_counter() - started) * 1000:.1f}")
                 # Routing slash redirects must keep the client's scheme/port,
                 # even when an HTTPS tunnel reaches the backend over HTTP.
                 if 300 <= message["status"] < 400 and "location" in headers:

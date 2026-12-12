@@ -69,14 +69,17 @@ const values = { API: '/api', currentSource: 'all', searchAbortController: null,
 const calls = [];
 let profiles = 0;
 let slow;
+let findProfiles = async () => [];
+const profileSection = { innerHTML: '' };
+results.querySelector = (selector) => selector === '[data-matching-profiles]' ? profileSection : null;
 const search = await load('search.js', { document, window: {}, console, URL, AbortController, clearTimeout, setTimeout,
   fetch: async url => {
     calls.push(url);
     if (url.includes('q=slow')) return new Promise(resolve => { slow = resolve; });
     if (url.includes('q=html-error')) return new Response('<!DOCTYPE html><title>Challenge</title>');
-    return { ok: true, json: async () => url.includes('/collections/') ? { items: [], warnings: [] } : [] };
+    return { ok: true, json: async () => url.includes('/collections/') ? { items: [], warnings: [] } : [{ id: 1 }] };
   }
-}, { './state.js': values, './ui.js': { ...ui, refreshIcons() {} }, './api.js': { fetchUsersList: async () => { profiles++; return []; } }, './collections.js': collections });
+}, { './state.js': values, './ui.js': { ...ui, refreshIcons() {} }, './api.js': { fetchUsersList: () => { profiles++; return findProfiles(); } }, './collections.js': collections });
 source = search.imports['./state.js'];
 await search.api.executeSearch('Album');
 assert.deepEqual(calls, ['/api/search?q=Album&source=all']); // No collection requests by default.
@@ -101,6 +104,15 @@ assert.equal(toggle.checked, false);
 assert.equal(selectedProvider, 'true');
 await search.api.setCollectionSearch(true);
 assert.equal(values.currentSource, 'all'); // Toggle after a local-only chip uses supported providers.
+await search.api.setCollectionSearch(false);
+let finishProfiles;
+findProfiles = () => new Promise(resolve => { finishProfiles = resolve; });
+const matching = search.api.executeSearch('Album');
+await new Promise(setImmediate);
+assert.match(results.innerHTML, /class="track-list"/); // Music is usable while user discovery is pending.
+finishProfiles([{ username: 'Album listener', avatar_url: '' }]);
+await matching;
+assert.match(profileSection.innerHTML, /Album listener/);
 
 class Button {
   disabled = false;
@@ -168,7 +180,8 @@ const downloadValues = { API: '/api', jobsRefreshController: null, downloadPolli
   setDownloadPolling(value) { downloadState.setExport('downloadPolling', value); } };
 const hidden = new Set(['hidden']);
 const modalElement = { classList: { contains: name => hidden.has(name), remove: name => hidden.delete(name), add: name => hidden.add(name) } };
-const jobList = {};
+let jobPaints = 0;
+const jobList = { set innerHTML(markup) { this.html = markup; jobPaints++; }, querySelectorAll: () => [] };
 const badge = { style: {} };
 const downloadInput = { value: 'https://www.youtube.com/watch?v=abcdefghijk' };
 const collectionToggle = { checked: false };
@@ -184,6 +197,11 @@ const downloader = await load('downloads.js', { window: {}, document: { getEleme
 downloadState = downloader.imports['./state.js'];
 await downloader.api.openDownloadsModal(5);
 assert.ok(downloadCalls.includes('/api/jobs?playlist_id=5'));
+const beforePaint = jobPaints;
+const beforeBadge = downloadCalls.filter(url => url.includes('unseen-count')).length;
+await downloader.api.refreshJobs();
+assert.equal(jobPaints, beforePaint);
+assert.equal(downloadCalls.filter(url => url.includes('unseen-count')).length, beforeBadge);
 const pendingJobs = new AbortController();
 downloadState.setExport('jobsRefreshController', pendingJobs);
 const beforeTick = downloadCalls.length;
@@ -219,6 +237,7 @@ console.log('PASS: safe string handlers, collection searches/previews/URL toggle
 // ReplayGain from an old song cannot overwrite the current song or a disabled toggle.
 const gainNodes = [];
 const gainReplies = new Map();
+const gainSignals = new Map();
 const preferences = new Map([['aoede.replaygain.enabled', '1']]);
 class AudioContext {
   currentTime = 0;
@@ -232,12 +251,16 @@ class AudioContext {
   }
 }
 const engine = (await load('audio_engine.js', {
-  navigator: { platform: 'Linux', userAgent: '' }, window: { AudioContext }, console,
+  navigator: { platform: 'Linux', userAgent: '' }, window: { AudioContext }, console, AbortController, setTimeout, clearTimeout,
   localStorage: { getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value) },
-  fetch: url => new Promise(resolve => gainReplies.set(url, resolve))
+  fetch: (url, { signal }) => new Promise(resolve => {
+    gainSignals.set(url, signal);
+    gainReplies.set(url, resolve);
+  })
 }, { './state.js': { audio: { volume: 0.7 }, API: '/api' } })).api;
 const oldGain = engine.applyReplayGain(1);
 const newGain = engine.applyReplayGain(2);
+assert.equal(gainSignals.get('/api/track/1/gain').aborted, true);
 gainReplies.get('/api/track/2/gain')({ ok: true, json: async () => ({ gain_db: 6, peak: 0.2 }) });
 await newGain;
 const expectedGain = gainNodes[0].gain.value;
@@ -247,6 +270,7 @@ await oldGain;
 assert.equal(gainNodes[0].gain.value, expectedGain);
 const disabledGain = engine.applyReplayGain(3);
 engine.setReplayGainEnabled(false);
+assert.equal(gainSignals.get('/api/track/3/gain').aborted, true);
 gainReplies.get('/api/track/3/gain')({ ok: true, json: async () => ({ gain_db: 8, peak: 0.2 }) });
 await disabledGain;
 assert.equal(gainNodes[0].gain.value, 1);
@@ -443,6 +467,7 @@ let shouldFail = true;
 const offlineNotices = [];
 const offlineButton = { querySelector: () => ({}) };
 const albumDownloader = (await load('playlists.js', {
+  AbortController, setTimeout, clearTimeout,
   window: {}, navigator: { onLine: true }, console: { ...console, warn() {} },
   document: { addEventListener() {}, getElementById: () => offlineButton },
   fetch: async () => ({ ok: true, json: async () => ({ id: 5, name: 'Album', kind: 'album', is_editable: true,
@@ -515,15 +540,18 @@ const facetCalls = [];
 const songCalls = [];
 let libraryTracks;
 let deferAlbums = false;
+let failLibraryTracks = false;
+let previousLibrarySignal;
 let resolveAlbums;
 const library = (await load('library.js', {
+  AbortController, setTimeout, clearTimeout,
   window: { createPlaylistTrackRow: track => `<div data-song="${track.id}">${track.title}</div>` }, navigator: libraryNetwork, console,
   document: { getElementById: id => ({ 'view-container': libraryPage, 'library-facet-query': libraryQuery, 'library-facet-sort': librarySort })[id] }
 }, { './ui.js': { ...ui, refreshIcons() {} }, './state.js': { setUserPlaylists() {}, setCurrentViewList: tracks => { libraryTracks = tracks; } },
   './api.js': {
-    fetchPlaylists: async () => deferAlbums ? new Promise(resolve => { resolveAlbums = resolve; }) : savedAlbums,
+    fetchPlaylists: async ({ signal }) => deferAlbums ? new Promise(resolve => { previousLibrarySignal = signal; resolveAlbums = resolve; }) : savedAlbums,
     fetchLibraryFacets: async (kind, options) => { facetCalls.push({ kind, ...options }); return { items: [{ name: 'Single song metadata group', track_count: 1 }], total: 1 }; },
-    fetchLibraryTracks: async options => { songCalls.push(options); return { items: [{ id: options.offset + 1, title: 'Pool song' }], total: 600, has_more: options.offset + 50 < 600 }; }
+    fetchLibraryTracks: async options => { songCalls.push(options); if (failLibraryTracks) throw Object.assign(new Error('Gateway unavailable'), { status: 503 }); return { items: [{ id: options.offset + 1, title: 'Pool song' }], total: 600, has_more: options.offset + 50 < 600 }; }
   }, './offline_store.js': { saveLibrarySnapshot: async (key, data) => librarySnapshots.set(key, data), getLibrarySnapshot: async key => librarySnapshots.get(key) }
 })).api;
 await library.renderLibrary(libraryPage, 'albums');
@@ -563,9 +591,14 @@ await library.loadMoreLibraryFacets();
 assert.equal(songCalls.length, fetchedSongs);
 assert.match(libraryPage.innerHTML, /data-song="551"/); // Correct cached page, not another page's tracks.
 libraryNetwork.onLine = true;
+failLibraryTracks = true;
+await library.renderLibrary(libraryPage, 'songs');
+assert.match(libraryPage.innerHTML, /data-song="551"/);
+failLibraryTracks = false;
 deferAlbums = true;
 const oldAlbums = library.renderLibrary(libraryPage, 'albums');
 await library.switchLibraryKind('songs');
+assert.equal(previousLibrarySignal.aborted, true);
 const currentLibrary = libraryPage.innerHTML;
 resolveAlbums(savedAlbums);
 await oldAlbums;

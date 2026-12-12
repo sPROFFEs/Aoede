@@ -596,16 +596,16 @@ def test_large_failed_import_stays_retryable_and_refreshes_ui(db_session, import
     )
     db_session.commit()
     assert downloads._prune_terminal_download_jobs(db_session, user.id, keep=2) == 0
-    filtered = json.loads(asyncio.run(downloads.list_download_jobs(request, db_session, album.id)).body)
+    filtered = json.loads(downloads.list_download_jobs(request, db_session, album.id).body)
     assert len(filtered) == 126 and filtered[0]["status"] == "completed"
-    global_jobs = json.loads(asyncio.run(downloads.list_download_jobs(request, db_session)).body)
+    global_jobs = json.loads(downloads.list_download_jobs(request, db_session).body)
     assert global_jobs[0]["id"] == jobs[-1].id  # Current job isn't hidden by the terminal history cap.
-    detail = json.loads(asyncio.run(playlists.get_playlist(album.id, request, db_session)).body)
+    detail = json.loads(playlists.get_playlist(album.id, request, db_session).body)
     assert detail["import_pending"] == 1 and detail["import_failed"] == 124
-    version = json.loads(asyncio.run(sync.get_sync_state(request, db_session)).body)["version"]
+    version = json.loads(sync.get_sync_state(request, db_session).body)["version"]
     jobs[-1].status = "failed"
     db_session.commit()
-    assert json.loads(asyncio.run(sync.get_sync_state(request, db_session)).body)["version"] != version
+    assert json.loads(sync.get_sync_state(request, db_session).body)["version"] != version
     retried = asyncio.run(downloads.retry_download(jobs[-1].id, background, request, db_session))
     assert db_session.get(database.DownloadJob, retried["job_id"]).target_position == 126
     assert asyncio.run(downloads.retry_download(jobs[-1].id, background, request, db_session)).status_code == 409
@@ -900,3 +900,70 @@ def test_spotify_api_rejects_truncated_or_repeated_pagination(reason, importer, 
     with pytest.raises(collections.CollectionError, match="incomplete") as error:
         asyncio.run(collections.resolve_collection(user, "https://open.spotify.com/playlist/" + "c" * 22))
     assert error.value.status_code == 502
+
+
+def test_job_listing_preserves_other_users_and_loads_titles_in_bulk(db_session, importer):
+    from sqlalchemy import event
+
+    user, request, _ = importer
+    another = database.User(username="elsewhere", hashed_password="unused")
+    db_session.add(another)
+    db_session.flush()
+    for i in range(120):
+        track = database.Track(title=f"Track {i}", artist="Artist", filepath=f"/pool/new-{i}.mp3")
+        db_session.add(track)
+        db_session.flush()
+        db_session.add(database.DownloadJob(user_id=user.id, status="completed", resolved_track_id=track.id))
+    db_session.add(database.DownloadJob(user_id=another.id, status="completed"))
+    db_session.commit()
+    statements = []
+    engine = db_session.get_bind()
+
+    def record(_connection, _cursor, statement, *_):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        jobs = json.loads(downloads.list_download_jobs(request, db_session).body)
+        assert len(jobs) == 50 and jobs[0]["resolved_track_title"] == "Artist - Track 119"
+        assert db_session.query(database.DownloadJob).filter_by(user_id=user.id).count() == 100
+        assert db_session.query(database.DownloadJob).filter_by(user_id=another.id).count() == 1
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(statements) <= 9
+
+
+def test_playlist_detail_loads_large_track_lists_in_bulk(db_session, importer):
+    from sqlalchemy import event
+
+    user, request, _ = importer
+    playlist = database.Playlist(owner_id=user.id, name="Large playlist")
+    db_session.add(playlist)
+    db_session.flush()
+    playlist_id = playlist.id
+    tracks = [database.Track(title=f"Track {i}", artist="Artist", filepath=f"/pool/detail-{i}.mp3") for i in range(120)]
+    db_session.add_all(tracks)
+    db_session.flush()
+    first_track_id = tracks[0].id
+    db_session.add_all(
+        database.PlaylistItem(playlist_id=playlist_id, track_id=track.id, position=i)
+        for i, track in reversed(list(enumerate(tracks)))
+    )
+    db_session.commit()
+    db_session.refresh(user)
+    db_session.expunge_all()
+
+    statements = []
+    engine = db_session.get_bind()
+
+    def record(_connection, _cursor, statement, *_):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        detail = json.loads(playlists.get_playlist(playlist_id, request, db_session).body)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert [track["title"] for track in detail["tracks"]] == [f"Track {i}" for i in range(120)]
+    assert detail["thumbnail"] == f"/api/cover/{first_track_id}"
+    assert detail["is_editable"] and len(statements) <= 5

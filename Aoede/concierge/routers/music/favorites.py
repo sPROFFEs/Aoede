@@ -68,7 +68,7 @@ def generate_favorites_m3u(db: Session, user):
 async def sync_favorite_to_navidrome(user, track, is_starred: bool):
     """Synchronize favorite status with Navidrome via Subsonic API"""
     try:
-        target_ip = manager.get_or_spawn_container(user.username)
+        target_ip = await manager.get_or_spawn_container_async(user.username)
         base_params = {
             "u": user.username,
             "p": settings.NAVIDROME_INTERNAL_PASSWORD,
@@ -133,7 +133,7 @@ async def sync_navidrome_to_local(db: Session, user):
     and update local Aoede database.
     """
     try:
-        target_ip = manager.get_or_spawn_container(user.username)
+        target_ip = await manager.get_or_spawn_container_async(user.username)
         base_params = {
             "u": user.username,
             "p": settings.NAVIDROME_INTERNAL_PASSWORD,

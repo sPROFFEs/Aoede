@@ -5,51 +5,6 @@
 
 import * as state from './state.js';
 import * as offlineStore from './offline_store.js';
-import * as sync from './sync.js';
-
-export const startHeartbeatSync = sync.startHeartbeatSync;
-export const stopHeartbeatSync = sync.stopHeartbeatSync;
-export const initHeartbeatLifecycle = sync.initHeartbeatLifecycle;
-export const requestSyncRefresh = sync.requestSyncRefresh;
-export const checkSyncState = sync.checkSyncState;
-
-// === SEARCH API ===
-
-export async function executeSearch(query) {
-  if (!query) return [];
-
-  try {
-    const source = state.currentSource;
-    const res = await fetch(`${state.API}/search?q=${encodeURIComponent(query)}&source=${source}`);
-    if (!res.ok) throw new Error('Search failed');
-    return await res.json();
-  } catch (e) {
-    console.error('[SEARCH] Error:', e);
-    return [];
-  }
-}
-
-// === FAVORITES API ===
-
-export async function addFavorite(trackId) {
-  try {
-    const res = await fetch(`${state.API}/favorites/${trackId}`, { method: 'POST' });
-    return res.ok;
-  } catch (e) {
-    console.error('[FAV] Add error:', e);
-    return false;
-  }
-}
-
-export async function removeFavorite(trackId) {
-  try {
-    const res = await fetch(`${state.API}/favorites/${trackId}`, { method: 'DELETE' });
-    return res.ok;
-  } catch (e) {
-    console.error('[FAV] Remove error:', e);
-    return false;
-  }
-}
 
 export async function submitTrackDeleteRequest(trackId, reason) {
   try {
@@ -78,9 +33,10 @@ export function playlistPath(id, suffix = '') {
     : `${state.API}/playlists/${encodeURIComponent(id)}${suffix}`;
 }
 
-export async function fetchPlaylists() {
-  const res = await fetch(`${state.API}/playlists`);
-  if (!res.ok) throw new Error(`Could not load collections (HTTP ${res.status})`);
+export async function fetchPlaylists(options = {}) {
+  const res = await fetch(`${state.API}/playlists`, options);
+  if (!res.ok)
+    throw Object.assign(new Error(`Could not load collections (HTTP ${res.status})`), { status: res.status });
   return res.json();
 }
 
@@ -94,17 +50,17 @@ export async function fetchPlaylist(playlistId) {
   return null;
 }
 
-export async function fetchLibraryFacets(kind, options = {}) {
+export async function fetchLibraryFacets(kind, options = {}, requestOptions = {}) {
   const params = new URLSearchParams({ kind, paged: 'true', ...options });
-  const res = await fetch(`${state.API}/library/facets?${params}`);
-  if (!res.ok) throw new Error(`Library request failed (${res.status})`);
+  const res = await fetch(`${state.API}/library/facets?${params}`, requestOptions);
+  if (!res.ok) throw Object.assign(new Error(`Library request failed (${res.status})`), { status: res.status });
   return await res.json();
 }
 
-export async function fetchLibraryTracks(filters = {}) {
+export async function fetchLibraryTracks(filters = {}, requestOptions = {}) {
   const params = new URLSearchParams({ paged: 'true', ...filters });
-  const res = await fetch(`${state.API}/library/tracks?${params}`);
-  if (!res.ok) throw new Error(`Library request failed (${res.status})`);
+  const res = await fetch(`${state.API}/library/tracks?${params}`, requestOptions);
+  if (!res.ok) throw Object.assign(new Error(`Library request failed (${res.status})`), { status: res.status });
   return await res.json();
 }
 
@@ -148,34 +104,6 @@ export async function refreshSmartPlaylistApi(playlistId) {
   return data;
 }
 
-export async function createPlaylistApi(name) {
-  try {
-    const res = await fetch(`${state.API}/playlists`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name })
-    });
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.error('[PLAYLIST] Create error:', e);
-  }
-  return null;
-}
-
-export async function addToPlaylistApi(playlistId, trackId) {
-  try {
-    const res = await fetch(playlistPath(playlistId, `/add`), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ track_id: trackId })
-    });
-    return res.ok;
-  } catch (e) {
-    console.error('[PLAYLIST] Add error:', e);
-    return false;
-  }
-}
-
 export async function reorderPlaylistApi(playlistId, items, revision = null) {
   try {
     const res = await fetch(playlistPath(playlistId, `/reorder`), {
@@ -188,154 +116,6 @@ export async function reorderPlaylistApi(playlistId, items, revision = null) {
   } catch (e) {
     console.error('[PLAYLIST] Reorder error:', e);
     return null;
-  }
-}
-
-export async function removeFromPlaylistApi(playlistId, trackId, itemId = null) {
-  try {
-    const res = await fetch(
-      playlistPath(playlistId, `/remove/${encodeURIComponent(trackId)}${itemId ? `?item_id=${Number(itemId)}` : ''}`),
-      {
-        method: 'DELETE'
-      }
-    );
-    return res.ok;
-  } catch (e) {
-    console.error('[PLAYLIST] Remove error:', e);
-    return false;
-  }
-}
-
-export async function deletePlaylistApi(playlistId) {
-  try {
-    const res = await fetch(playlistPath(playlistId), { method: 'DELETE' });
-    return res.ok;
-  } catch (e) {
-    console.error('[PLAYLIST] Delete error:', e);
-    return false;
-  }
-}
-
-export async function updatePlaylistNameApi(playlistId, name) {
-  try {
-    const res = await fetch(playlistPath(playlistId), {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name })
-    });
-    return res.ok;
-  } catch (e) {
-    console.error('[PLAYLIST] Rename error:', e);
-    return false;
-  }
-}
-
-// === DOWNLOAD API ===
-
-export async function triggerDownloadApi(trackData) {
-  try {
-    const res = await fetch(`${state.API}/download`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        url: trackData.id || trackData.url,
-        title: trackData.title,
-        artist: trackData.artist
-      })
-    });
-    return res.ok;
-  } catch (e) {
-    console.error('[DOWNLOAD] Error:', e);
-    return false;
-  }
-}
-
-export async function fetchDownloadJobs() {
-  try {
-    const res = await fetch(`${state.API}/jobs`);
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.error('[JOBS] Fetch error:', e);
-  }
-  return [];
-}
-
-// === RADIO API ===
-
-export async function fetchRadioBrowse(query) {
-  try {
-    const res = await fetch(`${state.API}/radio/browse?q=${encodeURIComponent(query)}`);
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.error('[RADIO] Browse error:', e);
-  }
-  return [];
-}
-
-export async function fetchRadioPlaylist(path) {
-  try {
-    const res = await fetch(`${state.API}/radio/playlist/${path}`);
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.error('[RADIO] Playlist error:', e);
-  }
-  return [];
-}
-
-export async function fetchRadioSearch(query) {
-  try {
-    const res = await fetch(`${state.API}/radio/search?q=${encodeURIComponent(query)}`);
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.error('[RADIO] Search error:', e);
-  }
-  return [];
-}
-
-export async function fetchRadioPlace(placeId) {
-  try {
-    const res = await fetch(`${state.API}/radio/place/${placeId}`);
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.error('[RADIO] Place error:', e);
-  }
-  return null;
-}
-
-export async function injectRadioApi(id, name) {
-  try {
-    // Backend expects multipart/form-data with fields: channel_id, name
-    const form = new FormData();
-    form.append('channel_id', id);
-    form.append('name', name);
-    const res = await fetch(`${state.API}/radio/inject`, {
-      method: 'POST',
-      body: form
-    });
-    return res.ok;
-  } catch (e) {
-    console.error('[RADIO] Inject error:', e);
-    return false;
-  }
-}
-
-export async function fetchSavedRadios() {
-  try {
-    const res = await fetch(`${state.API}/radio/list`);
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.error('[RADIO] List error:', e);
-  }
-  return [];
-}
-
-export async function deleteRadioApi(radioId) {
-  try {
-    const res = await fetch(`${state.API}/radio/${radioId}`, { method: 'DELETE' });
-    return res.ok;
-  } catch (e) {
-    console.error('[RADIO] Delete error:', e);
-    return false;
   }
 }
 
@@ -594,13 +374,3 @@ export async function fetchRandomTrack() {
 }
 
 // === FAVORITES LIST ===
-
-export async function fetchFavorites() {
-  try {
-    const res = await fetch(`${state.API}/favorites`);
-    if (res.ok) return await res.json();
-  } catch (e) {
-    console.error('[FAVS] Fetch error:', e);
-  }
-  return [];
-}

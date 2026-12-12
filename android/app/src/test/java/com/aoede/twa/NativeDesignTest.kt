@@ -531,6 +531,8 @@ class NativeDesignTest {
                 root.layout(0, 0, 400, 850)
                 assertEquals("$name must draw to the screen edge", 0, root.paddingBottom)
                 assertEquals(850, dock.bottom)
+                val scroll = ui.content.parent as View
+                assertEquals(dock.top, (scroll.parent as View).top + scroll.bottom)
                 assertEquals(if (name == "glass") ui.dp(60) else ui.dp(60) + bottom, nav.height)
                 val params = nav.layoutParams as android.widget.LinearLayout.LayoutParams
                 assertEquals(
@@ -892,6 +894,8 @@ class NativeDesignTest {
                 .build()
         androidx.core.view.ViewCompat.dispatchApplyWindowInsets(root, shown)
         assertEquals(View.GONE, dock.visibility)
+        val scroll = ui.content.parent as View
+        assertEquals(0, (scroll.layoutParams as android.view.ViewGroup.MarginLayoutParams).bottomMargin)
         val hidden =
             androidx.core.view.WindowInsetsCompat.Builder()
                 .setInsets(

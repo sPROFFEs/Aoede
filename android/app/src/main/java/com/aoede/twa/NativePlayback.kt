@@ -145,7 +145,7 @@ class NativePlayback(private val app: AoedeApp) {
         get() = app.getSharedPreferences(MainActivity.PREFS, 0)
 
     private var lastPublished = 0L
-    private var gainGeneration = 0
+    private val pendingTrackGain = mutableMapOf<Long, Any>()
     private var savedShuffle = false
     private var savedRepeat = Player.REPEAT_MODE_OFF
     private var lastSaved = 0L
@@ -749,24 +749,21 @@ class NativePlayback(private val app: AoedeApp) {
         }
     }
 
-    private fun prefetchNextTrackGain() {
-        if (!preferences.getBoolean("native_replaygain", false)) return
-        val stamp = gainGeneration
-        val nextIdx = index + 1
-        if (nextIdx !in tracks.indices) return
-        val nextTrack = tracks[nextIdx]
-        val nextId = NativeTrack.localId(nextTrack)
-        if (nextId <= 0 || trackGainCache.get(nextId) != null) return
-        app.nativeApi.execute({ app.nativeApi.request("/api/track/$nextId/gain") }) { value, error
-            ->
-            if (error == null && value is JSONObject && stamp == gainGeneration && ownsAccount()) {
-                val computed =
-                    NativeAudioProcessor.replayGain(
-                        value.optDouble("gain_db", 0.0),
-                        value.optDouble("peak", 1.0),
-                    )
-                trackGainCache.put(nextId, computed)
-            }
+    private fun requestTrackGain(trackId: Long) {
+        if (trackId <= 0 || trackGainCache.get(trackId) != null || trackId in pendingTrackGain) return
+        val ticket = Any()
+        pendingTrackGain[trackId] = ticket
+        app.nativeApi.execute({ app.nativeApi.request("/api/track/$trackId/gain") }) { value, error ->
+            if (pendingTrackGain[trackId] !== ticket) return@execute
+            pendingTrackGain.remove(trackId)
+            if (error != null || value !is JSONObject || !ownsAccount()) return@execute
+            val gain = NativeAudioProcessor.replayGain(
+                value.optDouble("gain_db", 0.0),
+                value.optDouble("peak", 1.0),
+            )
+            trackGainCache.put(trackId, gain)
+            if (current?.let(NativeTrack::localId) == trackId && preferences.getBoolean("native_replaygain", false))
+                processor.gain = gain
         }
     }
 
@@ -775,31 +772,11 @@ class NativePlayback(private val app: AoedeApp) {
         val t = current ?: return
         val trackId = NativeTrack.localId(t)
         val rgEnabled = preferences.getBoolean("native_replaygain", false)
-        val cached = if (rgEnabled && trackId > 0) trackGainCache.get(trackId) else null
-        processor.gain = cached ?: 1f
-        val stamp = ++gainGeneration
-        if (rgEnabled && trackId > 0 && cached == null) {
-            app.nativeApi.execute({
-                app.nativeApi.request("/api/track/${NativeTrack.localId(t)}/gain")
-            }) { value, error ->
-                if (
-                    error == null &&
-                        stamp == gainGeneration &&
-                        ownsAccount() &&
-                        preferences.getBoolean("native_replaygain", false) &&
-                        value is JSONObject
-                ) {
-                    val computed =
-                        NativeAudioProcessor.replayGain(
-                            value.optDouble("gain_db", 0.0),
-                            value.optDouble("peak", 1.0),
-                        )
-                    trackGainCache.put(trackId, computed)
-                    processor.gain = computed
-                }
-            }
+        processor.gain = if (rgEnabled && trackId > 0) trackGainCache.get(trackId) ?: 1f else 1f
+        if (rgEnabled) {
+            requestTrackGain(trackId)
+            tracks.getOrNull(index + 1)?.let { requestTrackGain(NativeTrack.localId(it)) }
         }
-        prefetchNextTrackGain()
         val stored =
             runCatching { app.nativeLibrary.get("track", NativeTrack.reference(t)) }.getOrNull()
         val raw =
@@ -1014,7 +991,7 @@ class NativePlayback(private val app: AoedeApp) {
     }
 
     fun stop() {
-        gainGeneration++
+        pendingTrackGain.clear()
         trackGainCache.evictAll()
         presentation?.invoke("stop", 0)
         presentation = null

@@ -25,7 +25,7 @@ from PIL import Image
 from playlist_files import MAX_PLAYLIST_NAME_LENGTH, normalize_playlist_name, playlist_m3u_filename
 from pydantic import BaseModel as PydanticBaseModel
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, joinedload
 
 from .core import get_current_user_safe, get_db
 from .favorites import schedule_navidrome_sync
@@ -530,7 +530,7 @@ def schedule_playlist_sync(db, user, playlist_id=None, force_now=False):
             delay = 0.5 if force_now else 3.0
             await asyncio.sleep(delay)
 
-            target_ip = manager.get_or_spawn_container(user.username)
+            target_ip = await manager.get_or_spawn_container_async(user.username)
             url = f"http://{target_ip}:4533/{user.username}/rest/startScan"
             params = {"u": user.username, "p": "enc:000000", "v": "1.16.1", "c": "aoede-concierge", "f": "json"}
             headers = {"x-navidrome-user": user.username}
@@ -551,7 +551,7 @@ def schedule_playlist_sync(db, user, playlist_id=None, force_now=False):
 async def clean_remote_playlist(username: str, playlist_name: str):
     """Explicitly delete a playlist from Navidrome via API to prevent ghosting"""
     try:
-        target_ip = manager.get_or_spawn_container(username)
+        target_ip = await manager.get_or_spawn_container_async(username)
         base_url = f"http://{target_ip}:4533/{username}/rest"
         auth_params = {"u": username, "p": "enc:000000", "v": "1.16.1", "c": "aoede-concierge", "f": "json"}
         headers = {"x-navidrome-user": username}
@@ -858,7 +858,7 @@ async def copy_public_playlist(playlist_id: int, request: Request, db: Session =
 
 
 @router.get("/api/playlists/{playlist_id}")
-async def get_playlist(playlist_id: int, request: Request, db: Session = Depends(get_db)):
+def get_playlist(playlist_id: int, request: Request, db: Session = Depends(get_db)):
     """Get playlist with tracks"""
     user = get_current_user_safe(db, request)
     if not user:
@@ -878,26 +878,41 @@ async def get_playlist(playlist_id: int, request: Request, db: Session = Depends
         source_playlist_exists = source_playlist is not None
         source_playlist_public = bool(source_playlist and source_playlist.is_public)
 
-    thumbnail = get_playlist_thumbnail(db, playlist)
+    if playlist.cover_path:
+        thumbnail = _playlist_cover_url(playlist.id, playlist.cover_path)
+    elif playlist.cover_track_id:
+        thumbnail = f"/api/cover/{playlist.cover_track_id}"
+    else:
+        thumbnail = "/static/img/default_cover.png"
+    items = (
+        db.query(database.PlaylistItem)
+        .options(
+            joinedload(database.PlaylistItem.track),
+            joinedload(database.PlaylistItem.federated_track).joinedload(database.FederatedTrack.instance),
+            joinedload(database.PlaylistItem.remote_instance),
+        )
+        .filter(database.PlaylistItem.playlist_id == playlist.id)
+        .order_by(database.PlaylistItem.position, database.PlaylistItem.id)
+    )
     tracks = []
-    for item in sorted(playlist.items, key=lambda x: x.position):
+    for item in items:
         track_data = serialize_playlist_track(item)
         if not track_data:
             continue
         tracks.append(track_data)
-        if tracks and thumbnail == "/static/img/default_cover.png":
+        if thumbnail == "/static/img/default_cover.png":
             thumbnail = track_data["thumbnail"]
 
     import_states = {
         job.target_position: job.status
-        for job in db.query(database.DownloadJob)
+        for job in db.query(database.DownloadJob.target_position, database.DownloadJob.status)
         .filter(
             database.DownloadJob.target_modern_playlist_id == playlist.id,
             database.DownloadJob.target_position.isnot(None),
         )
         .order_by(database.DownloadJob.id)
-        .all()
     }
+    editable = playlist_is_editable_by_user(playlist, user)
     return JSONResponse(
         {
             "id": playlist.id,
@@ -916,8 +931,8 @@ async def get_playlist(playlist_id: int, request: Request, db: Session = Depends
             "source_playlist_exists": source_playlist_exists,
             "source_playlist_public": source_playlist_public,
             "is_owner": playlist.owner_id == user.id,
-            "is_editable": playlist_is_editable_by_user(playlist, user),
-            "is_read_only": not playlist_is_editable_by_user(playlist, user),
+            "is_editable": editable,
+            "is_read_only": not editable,
             "cover_track_id": playlist.cover_track_id,
             "has_custom_cover": bool(playlist.cover_path),
             "import_pending": sum(

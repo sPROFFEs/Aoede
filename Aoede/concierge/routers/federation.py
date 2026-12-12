@@ -48,6 +48,7 @@ from network_security import PinnedAsyncTransport, safe_relay_content_type
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from .music import party as party_routes
 from .music.core import get_db
@@ -417,7 +418,7 @@ async def federation_collection(
     if not playlist or not playlist.owner.is_active or playlist.owner.is_service_account:
         raise HTTPException(404, "Collection not found")
     if request.method == "GET" and not path:
-        response = await playlists.get_playlist(playlist_id, request, db)
+        response = await run_in_threadpool(playlists.get_playlist, playlist_id, request, db)
         data = json.loads(response.body)
         data["viewer_member_id"] = viewer.id
         return JSONResponse(data)

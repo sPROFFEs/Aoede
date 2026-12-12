@@ -37,7 +37,7 @@ let _gainVolume = null;
 let _volume = null;
 let _initialized = false;
 let _initFailed = false;
-let _gainRequest = 0;
+let _gainController = null;
 
 // iOS detection (covers iPhone, iPad in legacy mode, and iPadOS which
 // disguises itself as MacIntel with touch points). Browser-only check;
@@ -210,7 +210,8 @@ export async function resumeIfSuspended() {
 // === REPLAYGAIN ============================================================
 
 export async function applyReplayGain(trackId) {
-  const request = ++_gainRequest;
+  _gainController?.abort();
+  _gainController = null;
   if (_gainReplay) {
     _gainReplay.gain.cancelScheduledValues(_ctx.currentTime);
     _gainReplay.gain.value = 1.0;
@@ -222,8 +223,10 @@ export async function applyReplayGain(trackId) {
   if (!ensureInitialized()) return;
   if (!trackId) return;
 
+  const controller = (_gainController = new AbortController());
+  const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    const res = await fetch(`${state.API}/track/${trackId}/gain`);
+    const res = await fetch(`${state.API}/track/${trackId}/gain`, { signal: controller.signal });
     if (!res.ok) return;
     const data = await res.json();
     const gainDb = (Number(data.gain_db) || 0) + PREAMP_DB;
@@ -242,12 +245,15 @@ export async function applyReplayGain(trackId) {
     // track is already mid-playback. Re-check `_ctx` because Safari
     // can close it on visibility change between the fetch await and
     // here.
-    if (!_ctx || !_gainReplay || request !== _gainRequest || !isReplayGainEnabled()) return;
+    if (!_ctx || !_gainReplay || controller.signal.aborted || !isReplayGainEnabled()) return;
     const now = _ctx.currentTime;
     _gainReplay.gain.cancelScheduledValues(now);
     _gainReplay.gain.linearRampToValueAtTime(linear, now + 0.05);
   } catch (e) {
-    console.warn('[AUDIO_ENGINE] ReplayGain fetch failed', e);
+    if (!controller.signal.aborted) console.warn('[AUDIO_ENGINE] ReplayGain fetch failed', e);
+  } finally {
+    clearTimeout(timer);
+    if (_gainController === controller) _gainController = null;
   }
 }
 

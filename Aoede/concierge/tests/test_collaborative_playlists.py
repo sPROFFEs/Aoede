@@ -58,12 +58,12 @@ def invite(db, context):
 def test_member_access_and_owner_only_controls(db_session, collaboration):
     users, tracks, playlist, acting, exports, request = collaboration
     acting[0] = users[1]
-    assert run(playlists.get_playlist, playlist.id, request, db_session).status_code == 404
+    assert playlists.get_playlist(playlist.id, request, db_session).status_code == 404
     invite(db_session, collaboration)
     invite(db_session, collaboration)  # Idempotent invitation.
     assert db_session.query(database.PlaylistCollaborator).count() == 1
     acting[0] = users[1]
-    detail = payload(run(playlists.get_playlist, playlist.id, request, db_session))
+    detail = payload(playlists.get_playlist(playlist.id, request, db_session))
     assert detail["is_editable"] and not detail["is_owner"]
     listed = payload(run(playlists.list_playlists, request, db_session))
     assert [pl["id"] for pl in listed] == [playlist.id]
@@ -127,7 +127,7 @@ def test_revocation_public_viewers_and_self_leave(db_session, collaboration):
     )
     playlist.is_public = True
     db_session.commit()
-    assert run(playlists.get_playlist, playlist.id, request, db_session).status_code == 200
+    assert playlists.get_playlist(playlist.id, request, db_session).status_code == 200
     assert (
         run(
             playlists.add_to_playlist,
@@ -143,7 +143,7 @@ def test_revocation_public_viewers_and_self_leave(db_session, collaboration):
     assert run(playlists.remove_collaborator, playlist.id, users[1].id, request, db_session).status_code == 200
     acting[0] = users[1]
     assert payload(run(playlists.list_playlists, request, db_session)) == []
-    assert not payload(run(playlists.get_playlist, playlist.id, request, db_session))["is_editable"]
+    assert not payload(playlists.get_playlist(playlist.id, request, db_session))["is_editable"]
     invite(db_session, collaboration)
     acting[0] = users[1]
     assert run(playlists.remove_collaborator, playlist.id, users[1].id, request, db_session).status_code == 200
@@ -163,14 +163,14 @@ def test_reorder_detects_stale_edits_and_changes_heartbeat(db_session, collabora
             request,
             db_session,
         )
-    before = payload(run(sync.get_sync_state, request, db_session))["version"]
+    before = payload(sync.get_sync_state(request, db_session))["version"]
     revision = playlist.revision
     body = playlists.ReorderRequest(
         items=[{"track_id": t.id, "position": i + 1} for i, t in enumerate(reversed(tracks))], revision=revision
     )
     assert run(playlists.reorder_playlist_tracks, playlist.id, body, request, db_session).status_code == 200
     assert [i.track_id for i in sorted(playlist.items, key=lambda i: i.position)] == [t.id for t in reversed(tracks)]
-    assert payload(run(sync.get_sync_state, request, db_session))["version"] != before
+    assert payload(sync.get_sync_state(request, db_session))["version"] != before
     assert run(playlists.reorder_playlist_tracks, playlist.id, body, request, db_session).status_code == 409
     malformed = playlists.ReorderRequest(items=[{"track_id": tracks[0].id, "position": 1}], revision=playlist.revision)
     assert run(playlists.reorder_playlist_tracks, playlist.id, malformed, request, db_session).status_code == 400
@@ -287,13 +287,13 @@ def test_album_creation_with_shared_pool_tracks_and_repeated_song_reorder(db_ses
         db_session,
     )
     assert response.status_code == 200
-    detail = payload(run(playlists.get_playlist, album.id, request, db_session))
+    detail = payload(playlists.get_playlist(album.id, request, db_session))
     assert detail["kind"] == "album" and [track["id"] for track in detail["tracks"]] == order
     assert playlists.fetch_playlist_summaries(db_session, viewer_id=users[0].id)[0]["kind"] == "album"
     duplicate_id = detail["tracks"][1]["playlist_item_id"]
     removed = run(playlists.remove_from_playlist, album.id, tracks[1].id, request, db_session, duplicate_id)
     assert removed.status_code == 200
-    remaining = payload(run(playlists.get_playlist, album.id, request, db_session))["tracks"]
+    remaining = payload(playlists.get_playlist(album.id, request, db_session))["tracks"]
     assert [track["position"] for track in remaining] == [1, 3]  # Removes the clicked duplicate, not the first one.
 
 

@@ -80,7 +80,7 @@ def get_user_country(request: Request) -> str:
 async def get_navidrome_top_songs(user, db: Session, limit: int = 5):
     """Get most played songs from Navidrome"""
     try:
-        target_ip = manager.get_or_spawn_container(user.username)
+        target_ip = await manager.get_or_spawn_container_async(user.username)
         url = f"http://{target_ip}:4533/{user.username}/rest/getTopSongs"
         params = {
             "u": user.username,
@@ -119,7 +119,7 @@ async def get_navidrome_seeds(user, db: Session, limit: int = 5):
             seen.add(key)
             seeds.append({"title": title, "artist": artist})
 
-    target_ip = manager.get_or_spawn_container(user.username)
+    target_ip = await manager.get_or_spawn_container_async(user.username)
     common_params = {"u": user.username, "p": "enc:000000", "v": "1.16.1", "c": "concierge-internal", "f": "json"}
     headers = {"x-navidrome-user": user.username}
 

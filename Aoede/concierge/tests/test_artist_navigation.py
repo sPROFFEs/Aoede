@@ -1,18 +1,12 @@
 import asyncio
-import sys
-from types import ModuleType, SimpleNamespace
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from fastapi import FastAPI
 
-# Match the existing worker tests: route checks do not need a running Docker daemon.
-manager_stub = ModuleType("manager")
-manager_stub.invalidate_pool_status_cache = lambda: None
-manager_stub.get_pool_status = lambda _db: (0, 0, 0)
-sys.modules.setdefault("manager", manager_stub)
-
-from routers.music import artist
+with patch("docker.from_env", return_value=MagicMock()):
+    from routers.music import artist
 
 
 def test_artist_names_with_slashes_keep_authentication_and_validation(monkeypatch):

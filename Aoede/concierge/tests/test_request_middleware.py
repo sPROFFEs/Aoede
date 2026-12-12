@@ -71,6 +71,7 @@ def test_request_context_middleware_streams_directly_and_applies_headers():
     assert [message.get("body") for message in sent_messages[1:]] == [b"first", b"second"]
     assert headers["x-frame-options"] == "SAMEORIGIN"
     assert headers["x-content-type-options"] == "nosniff"
+    assert float(headers["server-timing"].removeprefix("aoede;dur=")) >= 0
     assert "frame-ancestors 'none'" in headers["content-security-policy"]
     assert "frame-src 'self' https://www.youtube.com" in headers["content-security-policy"]
     assert language_context.get() == "es"

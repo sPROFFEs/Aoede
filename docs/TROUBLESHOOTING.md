@@ -26,6 +26,18 @@ Compare the `Startup schema ready`, `Startup recovery complete` and `Startup rea
 
 If local login responds well before the public domain, inspect the tunnel's timestamped connection/retry errors and the VM's network/DNS readiness. Cloudflared normally selects QUIC automatically and can fall back to HTTP/2; change its protocol only after the logs establish a transport problem. See [Cloudflare Tunnel troubleshooting](https://developers.cloudflare.com/tunnel/troubleshooting/). Compose `depends_on` with `service_started` controls creation order, not application readiness, so service timestamps and local probes are more useful than assuming the tunnel waits for the downloader. See [Docker startup order](https://docs.docker.com/compose/how-tos/startup-order/). Logs may contain private hostnames; redact credentials and personal data before sharing them.
 
+## Intermittent slow responses
+
+During a slowdown, compare the local origin and the public hostname. Replace `music.example.com` with your own hostname.
+
+```bash
+format='HTTP %{http_code}, first byte %{time_starttransfer}s, total %{time_total}s, %header{server-timing}\n'
+curl --max-time 10 -sS -o /dev/null -w "$format" -H 'Host: music.example.com' http://127.0.0.1/login
+curl --max-time 10 -sS -o /dev/null -w "$format" https://music.example.com/login
+```
+
+Look for `Server-Timing: aoede;dur=…`, measured in milliseconds up to the application's response headers. For playback, check the affected `/api/stream/` request in the browser's Network tab. A seek should return HTTP 206 with a `Content-Range` header. The timing header covers response preparation. The browser's transfer time also includes delivery of the audio bytes. If local and public requests are both slow, compare the application timing and Concierge logs. If only public requests slow down, correlate the timestamp with the tunnel logs. Share only statuses, timing and the relevant error, without cookies or authorization headers.
+
 ## Android opens slowly or shows “Open directly”
 
 Update both the APK (1.1.7 or newer) and backend. Older clients waited indefinitely for playback queue state before rendering Home, and Home waited for every feed, including federated party discovery. A restored settings/admin view could also show “Open directly” if a page request or redundant CDN script failed; Android's installed shell deliberately blocks those external vendor scripts.
