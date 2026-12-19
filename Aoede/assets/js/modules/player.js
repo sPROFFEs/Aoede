@@ -155,17 +155,7 @@ function sendTrackingEvent(eventType, session, extra = {}) {
   });
 }
 
-// Background playback keep-alive.
-//
-// On Android with the screen off the only thing that *actually* keeps the
-// browser delivering audio is having an active MediaSession bound to the
-// playing <audio> element. We use a couple of additional best-effort hints:
-//
-//  - navigator.wakeLock('screen') while the tab is visible: prevents the
-//    screen from sleeping during user-driven playback. Cannot be re-acquired
-//    while the page is hidden, but we re-request it on visibilitychange.
-//  - navigator.locks: holding an exclusive lock keeps the realm alive across
-//    some Chrome aggressive suspension paths. Harmless if unsupported.
+// The media session sustains playback. Web and screen locks are optional hints.
 async function acquirePlaybackLock() {
   releasePlaybackLock();
   // Android holds a CPU lock in its playback service; let the screen turn off.
@@ -256,15 +246,36 @@ function queueStatePayloadFromSnapshot(snapshot) {
   };
 }
 
-function scheduleRemoteQueueStateSave(snapshot) {
-  if (_remoteQueueSaveTimer) clearTimeout(_remoteQueueSaveTimer);
+let queueWrite = Promise.resolve();
+let queueStamp = null;
+let localQueueTime = 0;
+const progressKey = PLAYBACK_SESSION_KEY + '.progress';
+let queueRevision = 0;
+
+function scheduleRemoteQueueStateSave(snapshot, progressOnly = false) {
+  if (progressOnly && _remoteQueueSaveTimer) return;
+  const revision = ++queueRevision;
+  clearTimeout(_remoteQueueSaveTimer);
   _remoteQueueSaveTimer = window.setTimeout(() => {
-    _remoteQueueSaveTimer = null;
-    if (snapshot) {
-      api.savePlaybackQueueState(queueStatePayloadFromSnapshot(snapshot));
-    } else {
-      api.clearPlaybackQueueState();
-    }
+    // Serialize writes and skip intermediate edits queued behind a slow PUT.
+    queueWrite = queueWrite
+      .then(async () => {
+        if (revision !== queueRevision) return;
+        if (progressOnly && queueStamp === false) return;
+        const progress = progressOnly && queueStamp;
+        const payload = progress
+          ? { updated_at: queueStamp, current_time: Math.floor(snapshot.currentTime), was_playing: snapshot.wasPlaying }
+          : queueStatePayloadFromSnapshot(snapshot);
+        const result = await api.savePlaybackQueueState(payload);
+        if (result?.conflict) queueStamp = false;
+        else if (!progress || result) queueStamp = result?.progress_sync ? result.updated_at : null;
+      })
+      .catch(() => {
+        queueStamp = null;
+      })
+      .finally(() => {
+        if (revision === queueRevision) _remoteQueueSaveTimer = null;
+      });
   }, PLAYBACK_REMOTE_SAVE_DEBOUNCE_MS);
 }
 
@@ -304,21 +315,25 @@ function applyQueueSnapshot(snapshot) {
   state.setShuffleMode(Boolean(snapshot.shuffleMode));
 }
 
-export function persistPlaybackSession({ syncRemote = true } = {}) {
+export function persistPlaybackSession({ syncRemote = true, progressOnly = false } = {}) {
   _playbackRevision++;
-  // A party room owns its own persistent queue and playback clock. Saving it
-  // into the listener's personal queue would make the party reappear as their
-  // private session after a reload.
+  // Never replace a personal queue with a party session.
   if (_partyController?.isActive?.()) return;
+  const snapshot = buildPlaybackSessionSnapshot();
+  if (syncRemote && (!progressOnly || snapshot)) scheduleRemoteQueueStateSave(snapshot, progressOnly);
+  if (!progressOnly) localQueueTime = 0;
   try {
-    const snapshot = buildPlaybackSessionSnapshot();
     if (!snapshot) {
       localStorage.removeItem(PLAYBACK_SESSION_KEY);
-      if (syncRemote) scheduleRemoteQueueStateSave(null);
       return;
     }
-    localStorage.setItem(PLAYBACK_SESSION_KEY, JSON.stringify(snapshot));
-    if (syncRemote) scheduleRemoteQueueStateSave(snapshot);
+    if (progressOnly && localQueueTime) {
+      const { savedAt, currentTime, duration, wasPlaying } = snapshot;
+      localStorage.setItem(progressKey, JSON.stringify({ localQueueTime, savedAt, currentTime, duration, wasPlaying }));
+    } else {
+      localStorage.setItem(PLAYBACK_SESSION_KEY, JSON.stringify(snapshot));
+      localQueueTime = snapshot.savedAt;
+    }
   } catch (e) {
     console.warn('[BG-PLAY] Failed to persist playback session:', e);
   }
@@ -326,9 +341,11 @@ export function persistPlaybackSession({ syncRemote = true } = {}) {
 
 function clearPersistedPlaybackSession() {
   _playbackRevision++;
+  scheduleRemoteQueueStateSave(null);
+  localQueueTime = 0;
   try {
     localStorage.removeItem(PLAYBACK_SESSION_KEY);
-    scheduleRemoteQueueStateSave(null);
+    localStorage.removeItem(progressKey);
   } catch (e) {
     console.warn('[BG-PLAY] Failed to clear playback session:', e);
   }
@@ -336,8 +353,9 @@ function clearPersistedPlaybackSession() {
 
 function startPlaybackSessionPersistence() {
   stopPlaybackSessionPersistence();
+  let ticks = 0;
   _sessionPersistInterval = window.setInterval(() => {
-    persistPlaybackSession();
+    if (!state.audio.paused) persistPlaybackSession({ syncRemote: ++ticks % 3 === 0, progressOnly: true });
   }, PLAYBACK_PROGRESS_SAVE_INTERVAL_MS);
 }
 
@@ -557,7 +575,15 @@ function clampResumeTime(timeSeconds, durationSeconds) {
 
 function readLocalPlaybackSnapshot() {
   try {
-    return JSON.parse(localStorage.getItem(PLAYBACK_SESSION_KEY));
+    const session = JSON.parse(localStorage.getItem(PLAYBACK_SESSION_KEY));
+    if (!session) return null;
+    try {
+      const progress = JSON.parse(localStorage.getItem(progressKey));
+      if (progress && progress.localQueueTime === session.savedAt) return { ...session, ...progress };
+    } catch {
+      /* A damaged checkpoint must not discard the queue. */
+    }
+    return session;
   } catch {
     return null;
   }
@@ -666,9 +692,7 @@ export async function restorePlaybackSession() {
       }
     };
 
-    // If the audio was already cached, loadedmetadata may have fired before
-    // we could attach the listener. readyState >= HAVE_METADATA (1) means
-    // duration/currentTime are usable already.
+    // Cached audio may have emitted loadedmetadata before the listener attached.
     if (state.audio.readyState >= 1) {
       restorePosition();
     } else {
@@ -1970,16 +1994,7 @@ export function setupPlayer() {
   // user's persisted value once the server/localStorage lookup resolves.
   ui.updateVolumeUI();
 
-  // --- BACKGROUND PLAYBACK: Visibility change handler ---
-  // When user returns to the tab, check if the track ended while backgrounded.
-  //
-  // iOS quirk: after a long background suspension, `audio.ended` can
-  // report `true` even when the track DID NOT actually finish — Safari
-  // resets some internal state when reviving the tab. The previous
-  // version naively triggered playNext() in that case, causing the
-  // skipping/looping users reported on iOS. We now also verify
-  // currentTime is within the legitimate end-of-track window before
-  // advancing.
+  // On iOS a resumed tab can report ended far from the actual track boundary.
   const _IS_IOS_PLAYER = (() => {
     const ua = navigator.userAgent || '';
     if (/iPad|iPhone|iPod/.test(ua)) return true;
@@ -1989,7 +2004,7 @@ export function setupPlayer() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      persistPlaybackSession();
+      if (state.currentTrack) persistPlaybackSession({ syncRemote: false });
       return;
     }
     if (document.visibilityState === 'visible' && state.currentTrack) {
@@ -2048,14 +2063,7 @@ export function setupPlayer() {
     }
   });
 
-  // iOS BFCache restore: when the user navigates away and comes back
-  // (or when the home button briefly suspends the PWA), iOS may put
-  // the page in the back-forward cache. On `pageshow.persisted` the
-  // page is being restored from BFCache — JS state is intact but
-  // timers may be off. Re-apply MediaSession metadata so the lock
-  // screen reflects the right track. Guarded for iOS only because
-  // pageshow on Android with persisted=true is rare and the existing
-  // visibilitychange path already handles those cases.
+  // iOS can discard MediaSession metadata when restoring from BFCache.
   if (_IS_IOS_PLAYER) {
     window.addEventListener('pageshow', (event) => {
       if (!event.persisted) return;
@@ -2071,30 +2079,17 @@ export function setupPlayer() {
     });
   }
 
+  const saveLocal = () => {
+    if (state.currentTrack) persistPlaybackSession({ syncRemote: false });
+  };
   window.addEventListener('pagehide', () => {
-    persistPlaybackSession();
+    saveLocal();
     finalizeListenSession('pagehide');
   });
-
-  document.addEventListener('freeze', () => {
-    persistPlaybackSession();
-  });
-
-  document.addEventListener('resume', () => {
-    if (state.currentTrack) {
-      persistPlaybackSession();
-    }
-  });
-
+  document.addEventListener('freeze', saveLocal);
+  window.addEventListener('beforeunload', saveLocal);
   window.addEventListener('pageshow', () => {
-    if (state.currentTrack) {
-      ui.updatePlayButton();
-      persistPlaybackSession();
-    }
-  });
-
-  window.addEventListener('beforeunload', () => {
-    persistPlaybackSession();
+    if (state.currentTrack) ui.updatePlayButton();
   });
 }
 

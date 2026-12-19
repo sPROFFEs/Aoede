@@ -158,6 +158,8 @@ def _run_git(args, *, check=True, fallback=None, include_details=False):
             capture_output=True,
             text=True,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            timeout={"ls-remote": 20, "fetch": 300}.get(args[0]),
         )
         stdout = (completed.stdout or "").strip()
         stderr = (completed.stderr or "").strip()

@@ -208,7 +208,7 @@ class DownloadManager:
     ):
         moved = False
         try:
-            shutil.move(source_path, final_path)
+            manager.move_into_pool(source_path, final_path)
             moved = True
             # Pull duration from the file itself — the importer does the
             # same. Without this, every download produced a Track row
@@ -244,8 +244,8 @@ class DownloadManager:
             )
             self.db.add(track)
             self.db.commit()
+            moved = False  # A later refresh error must not orphan the committed row.
             self.db.refresh(track)
-            manager.invalidate_pool_status_cache()
 
             # Loudness measurement (best-effort — non-blocking for download)
             try:
@@ -264,6 +264,8 @@ class DownloadManager:
                     shutil.move(final_path, source_path)
                 except Exception as rollback_error:
                     logger.error("Failed to rollback moved download artifact: %s", rollback_error)
+                finally:
+                    manager.invalidate_pool_status_cache()
             raise
 
     def _spotdl_should_bypass_retries(self) -> bool:

@@ -129,44 +129,34 @@ export async function fetchRecommendations(options = {}) {
 
 // === PLAYBACK QUEUE STATE API ===
 
-export async function fetchPlaybackQueueState() {
+async function queueRequest(method, payload, suffix = '') {
   if (window.AOEDE_NATIVE_OFFLINE || !navigator.onLine) return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2500);
+  const timer = setTimeout(() => controller.abort(), method === 'GET' ? 2500 : 10000);
   try {
-    const res = await fetch(`${state.API}/playback/queue-state`, { signal: controller.signal, cache: 'no-store' });
+    const res = await fetch(`${state.API}/playback/queue-state${suffix}`, {
+      method,
+      signal: controller.signal,
+      cache: 'no-store',
+      headers: payload ? { 'Content-Type': 'application/json' } : {},
+      body: JSON.stringify(payload)
+    });
     if (res.ok) return await res.json();
+    if (res.status === 409) return { conflict: true };
+    if (suffix && [404, 405].includes(res.status)) return { progress_sync: false };
   } catch (e) {
-    console.warn('[PLAYBACK] Queue state fetch failed:', e);
+    console.warn('[PLAYBACK] Queue request failed:', e);
   } finally {
     clearTimeout(timer);
   }
   return null;
 }
 
-export async function savePlaybackQueueState(payload) {
-  try {
-    const res = await fetch(`${state.API}/playback/queue-state`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    return res.ok;
-  } catch (e) {
-    console.warn('[PLAYBACK] Queue state save failed:', e);
-    return false;
-  }
-}
-
-export async function clearPlaybackQueueState() {
-  try {
-    const res = await fetch(`${state.API}/playback/queue-state`, { method: 'DELETE' });
-    return res.ok;
-  } catch (e) {
-    console.warn('[PLAYBACK] Queue state clear failed:', e);
-    return false;
-  }
-}
+export const fetchPlaybackQueueState = () => queueRequest('GET');
+export const savePlaybackQueueState = (payload) =>
+  payload?.updated_at
+    ? queueRequest('POST', payload, '/progress')
+    : queueRequest(payload ? 'PUT' : 'DELETE', payload || undefined);
 
 export async function fetchPlaybackVolume() {
   try {

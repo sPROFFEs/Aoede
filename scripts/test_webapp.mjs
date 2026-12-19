@@ -611,3 +611,19 @@ queueContext.window.AOEDE_NATIVE_OFFLINE = true;
 assert.equal(await queueApi.namespace.fetchPlaybackQueueState(), null);
 assert.equal(queueFetches, 1);
 console.log('PASS: bounded queue restoration including a stalled JSON body and immediate offline fallback.');
+
+queueContext.window.AOEDE_NATIVE_OFFLINE = false;
+queueContext.setTimeout = (_callback, delay) => { assert.equal(delay, 10000); return 1; };
+const changes = [];
+queueContext.fetch = async (url, options) => {
+  changes.push([options.method, url, options.body]);
+  return { ok: options.method !== 'POST', status: options.method === 'POST' ? 409 : 200, json: async () => ({ status: 'ok' }) };
+};
+await queueApi.namespace.savePlaybackQueueState({ context_queue: [] });
+assert.equal((await queueApi.namespace.savePlaybackQueueState({ updated_at: 'stamp' })).conflict, true);
+await queueApi.namespace.savePlaybackQueueState(null);
+assert.deepEqual(changes, [
+  ['PUT', '/api/playback/queue-state', '{"context_queue":[]}'],
+  ['POST', '/api/playback/queue-state/progress', '{"updated_at":"stamp"}'],
+  ['DELETE', '/api/playback/queue-state', undefined]
+]);

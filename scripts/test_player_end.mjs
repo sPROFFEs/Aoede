@@ -56,11 +56,12 @@ const synthetic = values => new vm.SyntheticModule(Object.keys(values), function
 const stateModule = await source('state');
 await stateModule.link(() => assert.fail('state has no imports')); await stateModule.evaluate();
 const state = stateModule.namespace;
+let saveQueue;
 const imports = {
   './state.js': stateModule,
   './ui.js': synthetic({ updatePlayButton() {}, updateUIProgress() {}, updateVolumeUI() {}, refreshIcons() {}, setupDraggable() {}, setupTrackSwipe() {},
     toggleFullscreenPlayer: () => state.setIsFullscreenPlayerOpen(!state.isFullscreenPlayerOpen), showToast: (message, type) => { if (type === 'error') { if (!allowErrors) assert.fail(message); errors.push(message); } } }),
-  './api.js': synthetic({ recordListenEvent: async () => {}, fetchRandomTrack: async () => ({ db_id: 3, title: 'Random' }) }),
+  './api.js': synthetic({ savePlaybackQueueState: payload => saveQueue(payload), recordListenEvent: async () => {}, fetchRandomTrack: async () => ({ db_id: 3, title: 'Random' }) }),
   './audio_engine.js': synthetic({ setVolume() {}, resumeIfSuspended() {}, resetFade() {}, fadeIn() {}, applyReplayGain() {}, getCrossfadeSeconds: () => 0 }),
   './offline_store.js': synthetic({ isTrackAvailableOfflineSync: () => false, isTrackAvailableOffline: id => offlineLookup(id) })
 };
@@ -179,3 +180,40 @@ finishOld(false); await old;
 assert.equal(state.currentTrack, last); assert.equal(audio.src, currentSource);
 assert.equal(navigator.mediaSession.metadata.title, last.title);
 console.log('PASS: pending/background streams recover without false reloads, stale sources, unlimited retries or resuming a user pause.');
+
+// Background ticks cannot supersede explicit edits or rewrite a different device's queue.
+reset();
+let tick, complete, write;
+const writes = [];
+context.window.setInterval = (callback, delay) => { if (delay === 10000) tick = callback; return 42; };
+context.window.setTimeout = (callback, delay) => { if (delay === 1500) write = callback; return 43; };
+async function send() { const callback = write; write = null; callback?.(); await flush(); }
+saveQueue = payload => { writes.push(payload); return new Promise(resolve => { complete = resolve; }); };
+await audio.play(); await send();
+assert.equal(writes.length, 1);
+const full = storage.get('aoede.playback.session.v1');
+audio.currentTime = 52; tick(); tick(); tick(); await send();
+assert.equal(writes.length, 1);
+assert.equal(storage.get('aoede.playback.session.v1'), full);
+assert.equal(JSON.parse(storage.get('aoede.playback.session.v1.progress')).currentTime, 52);
+state.setUserQueue([first]); player.persistPlaybackSession(); await send();
+state.setUserQueue([last]); player.persistPlaybackSession(); await send();
+assert.equal(writes.length, 1);
+complete({ progress_sync: true, updated_at: 'old' }); await flush();
+assert.equal(writes.length, 2);
+assert.equal(writes[1].manual_queue[0].db_id, last.db_id);
+complete({ progress_sync: true, updated_at: 'latest' }); await flush();
+audio.currentTime = 65.4; tick(); tick(); await send(); assert.equal(writes.length, 2);
+tick(); await send();
+assert.deepEqual({ ...writes[2] }, { updated_at: 'latest', current_time: 65, was_playing: true });
+complete({ conflict: true }); await flush();
+tick(); tick(); tick(); await send(); assert.equal(writes.length, 3);
+player.persistPlaybackSession(); await send();
+complete({ status: 'saved' }); await flush(); // Legacy servers still accept full snapshots.
+tick(); tick(); tick(); await send();
+assert.equal(writes[4].context_queue.length, 2);
+complete({ status: 'saved' }); await flush();
+state.setCurrentTrack(null); state.setContextQueue([]); state.setUserQueue([]);
+context.window.dispatchEvent(new Event('pagehide'));
+await send(); assert.equal(writes.length, 5);
+console.log('PASS: compact progress, slow queue updates, conflicts, legacy fallback and empty page hide.');

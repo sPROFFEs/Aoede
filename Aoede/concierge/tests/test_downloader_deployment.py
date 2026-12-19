@@ -353,7 +353,7 @@ def test_retry_deploys_pending_runtime_when_git_is_current(db_session, monkeypat
     commands = []
 
     async def check():
-        return {"status": "ok", "update_available": False}
+        return {"status": "ok", "update_available": False, "remote": {"full_commit": "a" * 40}}
 
     monkeypatch.setattr(database, "SessionLocal", lambda: db_session)
     monkeypatch.setattr(update_service, "_reclaim_zombie_admin_lock", lambda _db: None)
@@ -363,8 +363,7 @@ def test_retry_deploys_pending_runtime_when_git_is_current(db_session, monkeypat
     monkeypatch.setattr(update_service, "update_admin_job_progress", lambda _id, **kwargs: progress.append(kwargs))
     monkeypatch.setattr(update_service, "_get_update_check_payload", check)
     monkeypatch.setattr(update_service, "save_update_state", lambda *_: None)
-    monkeypatch.setattr(update_service, "_resolve_target_update_sha", lambda: ("a" * 40, {}))
-    monkeypatch.setattr(update_service, "_fetch_target_update_ref", lambda _: {"ok": True})
+    monkeypatch.setattr(update_service, "_fetch_update_changes", lambda _: [])
     monkeypatch.setattr(update_service, "_run_git", lambda args, **_: {"ok": True} if args[0] == "reset" else "")
     monkeypatch.setattr(update_service.ops, "ensure_runtime_dirs", lambda: None)
     monkeypatch.setattr(update_service.ops, "BACKUP_ROOT", tmp_path)
@@ -553,3 +552,32 @@ def test_recovery_preserves_live_lock_and_newer_heartbeat(db_session):
     assert live.status == active.status == "running"
     jobs.release_lock(db_session, live.id)
     assert jobs.get_active_operation_lock(db_session) is None
+
+
+def test_update_check_never_uses_stale_tracking_ref_after_network_failure(monkeypatch):
+    import asyncio
+
+    attempts = []
+
+    def git(args, **_):
+        if args[0] in ("fetch", "ls-remote"):
+            attempts.append(args[0])
+            return {"ok": False, "stderr": "network down"}
+        return "a" * 40  # A previous tracking ref would still resolve locally.
+
+    monkeypatch.setattr(update_service, "_run_git", git)
+    monkeypatch.setattr(update_service, "get_build_info", lambda: {})
+    result = asyncio.run(update_service._get_update_check_payload())
+    assert result["status"] == "error" and "network down" in result["message"]
+    assert attempts == ["ls-remote", "fetch"]
+    with pytest.raises(RuntimeError, match="network down"):
+        update_service._fetch_update_changes("a" * 40)
+
+
+def test_update_aborts_on_moved_branch_or_failed_diff(monkeypatch):
+    monkeypatch.setattr(update_service, "_fetch_update_tracking_ref", lambda: {"ok": True})
+    monkeypatch.setattr(update_service, "_run_git", lambda args: "a" * 40 if args[0] == "rev-parse" else None)
+    with pytest.raises(RuntimeError, match="branch changed"):
+        update_service._fetch_update_changes("b" * 40)
+    with pytest.raises(RuntimeError, match="identify changed services"):
+        update_service._fetch_update_changes("a" * 40)

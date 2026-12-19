@@ -12,6 +12,7 @@ import database
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from .core import get_current_user_safe, get_db
@@ -52,6 +53,8 @@ def _safe_json_loads(raw: str | None, fallback):
 def _isoformat(value) -> str | None:
     if value is None:
         return None
+    if isinstance(value, datetime) and value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
     if hasattr(value, "isoformat"):
         return value.isoformat()
     return str(value)
@@ -143,50 +146,55 @@ def get_playback_queue_state(request: Request, db: Session = Depends(get_db)):
     return JSONResponse(_serialize_state(row))
 
 
+def _save_fields(db, user_id, values):
+    state = database.PlaybackQueueState
+    statement = insert(state).values(user_id=user_id, **values)
+    db.execute(
+        statement.on_conflict_do_update(
+            index_elements=[state.user_id], set_={key: statement.excluded[key] for key in values}
+        )
+    )
+    db.commit()
+
+
 @router.put("/api/playback/queue-state")
 def save_playback_queue_state(payload: PlaybackQueueStateRequest, request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
-    existing = db.query(database.PlaybackQueueState).filter(database.PlaybackQueueState.user_id == user.id).first()
-
     if not payload.persist_enabled:
-        if existing:
-            db.delete(existing)
-            db.commit()
+        db.query(database.PlaybackQueueState).filter_by(user_id=user.id).delete(synchronize_session=False)
+        db.commit()
         return JSONResponse({"status": "disabled"})
 
-    row = existing or database.PlaybackQueueState(user_id=user.id)
-    row.manual_queue_json = json.dumps(_trim_queue(payload.manual_queue), ensure_ascii=False)
-    row.context_queue_json = json.dumps(_trim_queue(payload.context_queue), ensure_ascii=False)
-    row.original_context_queue_json = (
-        row.context_queue_json
-        if payload.original_matches_context or payload.original_context_queue == payload.context_queue
-        else json.dumps(_trim_queue(payload.original_context_queue), ensure_ascii=False)
-    )
-    row.current_track_json = json.dumps(_trim_track_payload(payload.current_track), ensure_ascii=False)
-    row.current_view_name = (payload.current_view_name or "")[:120] or None
-    row.current_view_param_json = json.dumps(payload.current_view_param, ensure_ascii=False)
-    row.context_index = int(payload.context_index) if isinstance(payload.context_index, int) else -1
-    row.shuffle_mode = bool(payload.shuffle_mode)
-    row.repeat_mode = (payload.repeat_mode or "off")[:20]
-    row.current_time = max(0, int(float(payload.current_time or 0)))
-    row.duration = max(0, int(float(payload.duration or 0)))
-    row.was_playing = bool(payload.was_playing)
-    if payload.volume is not None:
-        row.volume = max(0.0, min(1.0, float(payload.volume)))
-    else:
-        row.volume = None
-
-    if not existing:
-        db.add(row)
-    # SQLite's default timestamp has only second precision. A delayed progress
-    # write must not overwrite a newer queue, including two saves in one second.
+    # An insert with conflict handling avoids loading the old queue and racing
+    # a first volume save from another request.
+    context = json.dumps(_trim_queue(payload.context_queue), ensure_ascii=False)
     stamp = datetime.now(timezone.utc).replace(tzinfo=None)
-    row.updated_at = stamp
-    db.commit()
-    return JSONResponse({"status": "saved", "updated_at": stamp.isoformat(), "progress_sync": True})
+    values = dict(
+        manual_queue_json=json.dumps(_trim_queue(payload.manual_queue), ensure_ascii=False),
+        context_queue_json=context,
+        original_context_queue_json=(
+            context
+            if payload.original_matches_context or payload.original_context_queue == payload.context_queue
+            else json.dumps(_trim_queue(payload.original_context_queue), ensure_ascii=False)
+        ),
+        current_track_json=json.dumps(_trim_track_payload(payload.current_track), ensure_ascii=False),
+        current_view_name=(payload.current_view_name or "")[:120] or None,
+        current_view_param_json=json.dumps(payload.current_view_param, ensure_ascii=False),
+        context_index=payload.context_index,
+        shuffle_mode=payload.shuffle_mode,
+        repeat_mode=(payload.repeat_mode or "off")[:20],
+        current_time=max(0, int(payload.current_time)),
+        duration=max(0, int(payload.duration)),
+        was_playing=payload.was_playing,
+        updated_at=stamp,
+    )
+    if payload.volume is not None:
+        values["volume"] = max(0.0, min(1.0, payload.volume))
+    _save_fields(db, user.id, values)
+    return JSONResponse({"status": "saved", "updated_at": _isoformat(stamp), "progress_sync": True})
 
 
 class PlaybackProgress(BaseModel):
@@ -217,7 +225,7 @@ def save_playback_progress(payload: PlaybackProgress, request: Request, db: Sess
     db.commit()
     if not changed:
         return JSONResponse({"error": "Queue has changed"}, status_code=409)
-    return JSONResponse({"status": "saved", "updated_at": stamp.isoformat(), "progress_sync": True})
+    return JSONResponse({"status": "saved", "updated_at": _isoformat(stamp), "progress_sync": True})
 
 
 @router.delete("/api/playback/queue-state")
@@ -226,10 +234,26 @@ def clear_playback_queue_state(request: Request, db: Session = Depends(get_db)):
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
-    row = db.query(database.PlaybackQueueState).filter(database.PlaybackQueueState.user_id == user.id).first()
-    if row:
-        db.delete(row)
-        db.commit()
+    # Natural completion clears the queue, not the listener's volume preference.
+    db.query(database.PlaybackQueueState).filter_by(user_id=user.id).update(
+        {
+            "manual_queue_json": None,
+            "context_queue_json": None,
+            "original_context_queue_json": None,
+            "current_track_json": None,
+            "current_view_name": None,
+            "current_view_param_json": None,
+            "context_index": -1,
+            "shuffle_mode": False,
+            "repeat_mode": "off",
+            "current_time": 0,
+            "duration": 0,
+            "was_playing": False,
+            "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
+        },
+        synchronize_session=False,
+    )
+    db.commit()
     return JSONResponse({"status": "cleared"})
 
 
@@ -243,8 +267,8 @@ def get_playback_volume(request: Request, db: Session = Depends(get_db)):
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
-    row = db.query(database.PlaybackQueueState).filter(database.PlaybackQueueState.user_id == user.id).first()
-    return JSONResponse({"volume": row.volume if row and row.volume is not None else None})
+    volume = db.query(database.PlaybackQueueState.volume).filter_by(user_id=user.id).scalar()
+    return JSONResponse({"volume": volume})
 
 
 @router.put("/api/playback/volume")
@@ -253,11 +277,7 @@ def save_playback_volume(payload: VolumeRequest, request: Request, db: Session =
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
-    existing = db.query(database.PlaybackQueueState).filter(database.PlaybackQueueState.user_id == user.id).first()
-    row = existing or database.PlaybackQueueState(user_id=user.id)
-    row.volume = max(0.0, min(1.0, float(payload.volume)))
-    if not existing:
-        db.add(row)
-    db.commit()
-    db.refresh(row)
-    return JSONResponse({"status": "saved", "volume": row.volume})
+    volume = max(0.0, min(1.0, payload.volume))
+    # A volume change is independent of the queue revision used for progress.
+    _save_fields(db, user.id, {"volume": volume})
+    return JSONResponse({"status": "saved", "volume": volume})

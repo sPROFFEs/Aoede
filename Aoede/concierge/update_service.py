@@ -365,7 +365,7 @@ def _get_remote_branch_sha_via_ls_remote():
     if not first_line:
         return None, result
     remote_sha = first_line.split()[0].strip()
-    if not remote_sha:
+    if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", remote_sha):
         return None, result
     return remote_sha, result
 
@@ -414,11 +414,12 @@ def _build_remote_version_display(
 def _get_update_details_via_fetch(local_full_commit: str, current: dict):
     remote_release_version = None
     fetch_result = _fetch_update_tracking_ref()
-    if not _run_git(["rev-parse", "--verify", ops.UPDATE_TRACKING_REMOTE], fallback=None):
+    if not fetch_result or not fetch_result.get("ok"):
         return None, fetch_result
-
-    remote_commit = _run_git(["rev-parse", "--short", ops.UPDATE_TRACKING_REMOTE], fallback="unknown")
-    remote_full_commit = _run_git(["rev-parse", ops.UPDATE_TRACKING_REMOTE], fallback="unknown")
+    remote_full_commit = _run_git(["rev-parse", "--verify", ops.UPDATE_TRACKING_REMOTE], fallback=None)
+    if not remote_full_commit:
+        return None, fetch_result
+    remote_commit = remote_full_commit[:7]
     counts = _run_git(
         ["rev-list", "--left-right", "--count", f"HEAD...{ops.UPDATE_TRACKING_REMOTE}"], fallback="0	0"
     )
@@ -467,9 +468,9 @@ def _get_worktree_dirty():
 async def _get_update_check_payload():
     current = get_build_info()
     local_full_commit = _run_git(["rev-parse", "HEAD"], fallback="unknown")
-    remote_release_version = await _get_remote_release_version()
     remote_sha, ls_remote_result = _get_remote_branch_sha_via_ls_remote()
     if remote_sha:
+        remote_release_version = await _get_remote_release_version()
         remote_short = remote_sha[:7]
         update_available = remote_sha != local_full_commit
         behind_count = 1 if update_available else 0
@@ -494,8 +495,8 @@ async def _get_update_check_payload():
         }
         return payload
 
-    fetch_result = _fetch_update_tracking_ref()
-    if not _run_git(["rev-parse", "--verify", ops.UPDATE_TRACKING_REMOTE], fallback=None):
+    payload, fetch_result = _get_update_details_via_fetch(local_full_commit, current)
+    if not payload:
         fetch_error = ""
         fetch_stdout = ""
         fetch_returncode = None
@@ -526,34 +527,19 @@ async def _get_update_check_payload():
             "fetch_returncode": fetch_returncode,
         }
 
-    payload, _ = _get_update_details_via_fetch(local_full_commit, current)
     return payload
 
 
-def _resolve_target_update_sha():
-    remote_sha, ls_remote_result = _get_remote_branch_sha_via_ls_remote()
-    if remote_sha:
-        return remote_sha, ls_remote_result
-    fetch_result = _fetch_update_tracking_ref()
-    fetched_sha = _run_git(["rev-parse", ops.UPDATE_TRACKING_REMOTE], fallback=None)
-    return fetched_sha, fetch_result
-
-
-def _fetch_target_update_ref(target_sha: str | None):
-    if not target_sha:
-        return None
-    return _run_git(
-        [
-            "fetch",
-            "--prune",
-            "--no-tags",
-            "--no-write-fetch-head",
-            ops.settings.UPDATE_SOURCE_REPO_URL,
-            f"+refs/heads/{ops.settings.UPDATE_SOURCE_BRANCH}:{ops.UPDATE_TRACKING_REMOTE}",
-        ],
-        fallback=None,
-        include_details=True,
-    )
+def _fetch_update_changes(target_sha: str):
+    result = _fetch_update_tracking_ref()
+    if not result or not result.get("ok"):
+        raise RuntimeError((result or {}).get("stderr") or "git fetch failed")
+    if _run_git(["rev-parse", "--verify", ops.UPDATE_TRACKING_REMOTE]) != target_sha:
+        raise RuntimeError("The remote branch changed during the update. Check for updates again.")
+    diff = _run_git(["diff", "--name-only", f"HEAD..{target_sha}"])
+    if diff is None:
+        raise RuntimeError("Could not identify changed services. Workspace left unchanged.")
+    return [line.strip() for line in diff.splitlines() if line.strip()]
 
 
 def _strict_worker_mode_enabled() -> bool:
@@ -1053,18 +1039,11 @@ def run_apply_update_job_from_updater(job_id: int, triggered_by: str | None):
             )
             return
 
-        target_sha, target_result = _resolve_target_update_sha()
-        if not target_sha:
-            update_admin_job_progress(
-                job_id,
-                message="Failed to resolve remote update target",
-                status="failed",
-                phase="check",
-                progress=100,
-                extra={"precheck": payload, "target_result": target_result},
-                finished=True,
-            )
-            return
+        target_sha = payload["remote"]["full_commit"]
+        update_admin_job_progress(
+            job_id, message="Fetching target revision from remote", status="running", phase="fetch", progress=20
+        )
+        changed_files = _fetch_update_changes(target_sha)
 
         from backup_service import (
             _build_backup_manifest,
@@ -1096,17 +1075,6 @@ def run_apply_update_job_from_updater(job_id: int, triggered_by: str | None):
             created_at=ops.utcnow(),
             manifest=manifest,
         )
-
-        update_admin_job_progress(
-            job_id, message="Fetching target revision from remote", status="running", phase="fetch", progress=40
-        )
-        fetch_result = _fetch_target_update_ref(target_sha)
-        _log_command_result(job_id, "Git fetch", fetch_result)
-        if not fetch_result or not fetch_result.get("ok"):
-            raise RuntimeError((fetch_result or {}).get("stderr") or "git fetch failed")
-
-        changed_files_raw = _run_git(["diff", "--name-only", f"HEAD..{target_sha}"], fallback="") or ""
-        changed_files = [line.strip() for line in changed_files_raw.splitlines() if line.strip()]
 
         planned_services, _ = _select_services_for_update(changed_files)
         update_admin_job_progress(

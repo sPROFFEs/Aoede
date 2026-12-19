@@ -984,3 +984,26 @@ def test_low_space_fails_before_contacting_provider(db_session, importer, monkey
     manager._process_download_sync(job.id)
     assert job.status == "failed" and job.error_type == "storage_limit"
     provider.assert_not_called()
+
+
+def test_album_import_counts_each_new_file_without_rescanning_the_library(tmp_path, monkeypatch):
+    manager = downloads.manager
+    cache = {"measure_root": None, "used_bytes": 0, "timestamp": 0.0}
+    monkeypatch.setattr(manager, "_pool_status_cache", cache)
+    monkeypatch.setattr(manager, "DATA_ROOT", str(tmp_path / "pool" / "users"))
+    monkeypatch.setattr(manager.settings, "POOL_STATUS_CACHE_TTL_SECONDS", 60)
+    pool = tmp_path / "pool"
+    pool.mkdir()
+    scans = []
+    measure = manager.get_dir_size
+    monkeypatch.setattr(manager, "get_dir_size", lambda path: scans.append(path) or measure(path))
+    assert manager._measure_pool_bytes() == 0
+    started = cache["timestamp"]
+    for index in range(1, 21):
+        source = tmp_path / "temp"
+        source.write_bytes(b"abcd")
+        manager.move_into_pool(source, pool / str(index))
+        assert manager._measure_pool_bytes() == index * 4
+    assert len(scans) == 1 and started == cache["timestamp"]
+    manager.invalidate_pool_status_cache()
+    assert manager._measure_pool_bytes() == 80 and len(scans) == 2

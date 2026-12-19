@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import shutil
 import socket
 import threading
 import time
@@ -220,6 +221,16 @@ def invalidate_pool_status_cache():
         _pool_status_cache["timestamp"] = 0.0
 
 
+def move_into_pool(source, destination):
+    # A full scan must see the file either before or after this increment, never both.
+    size = os.path.getsize(source)
+    with _pool_refresh_lock:
+        shutil.move(source, destination)
+        with _pool_status_lock:
+            if _pool_status_cache["timestamp"]:
+                _pool_status_cache["used_bytes"] += size
+
+
 def _measure_pool_bytes(force_refresh: bool = False, cached_only: bool = False):
     measure_root = os.path.dirname(DATA_ROOT.rstrip("/"))
     if not measure_root or measure_root == "/":
@@ -242,13 +253,14 @@ def _measure_pool_bytes(force_refresh: bool = False, cached_only: bool = False):
         if cache_fresh:
             return int(_pool_status_cache["used_bytes"] or 0)
 
+        previous = _pool_status_cache["timestamp"]
     used_bytes = get_dir_size(measure_root)
     with _pool_status_lock:
         _pool_status_cache.update(
             {
                 "measure_root": measure_root,
                 "used_bytes": used_bytes,
-                "timestamp": time.time(),
+                "timestamp": time.time() if _pool_status_cache["timestamp"] == previous else 0.0,
             }
         )
     return used_bytes

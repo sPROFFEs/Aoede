@@ -307,3 +307,28 @@ def test_monitor_connectivity_is_admin_only_and_handles_dns_failure(main_app, mo
             assert data["tunnel"] == "running · 2 restarts"
 
     asyncio.run(check())
+
+
+def test_queue_sync_and_volume_are_independent(db_session, monkeypatch):
+    import json
+
+    from routers.music import playback_state as playback
+
+    user = database.User(username="sync", hashed_password="unused")
+    db_session.add(user)
+    db_session.commit()
+    monkeypatch.setattr(playback, "get_current_user_safe", lambda *_: user)
+    playback.save_playback_volume(playback.VolumeRequest(volume=0.25), None, db_session)
+    payload = playback.PlaybackQueueStateRequest(context_queue=[{"id": 7}])
+    stamp = json.loads(playback.save_playback_queue_state(payload, None, db_session).body)["updated_at"]
+    assert stamp.endswith("+00:00")
+    assert json.loads(playback.get_playback_volume(None, db_session).body)["volume"] == 0.25
+    playback.save_playback_volume(playback.VolumeRequest(volume=0.8), None, db_session)
+    progress = playback.PlaybackProgress(updated_at=stamp, current_time=99, was_playing=True)
+    assert playback.save_playback_progress(progress, None, db_session).status_code == 200
+    saved = json.loads(playback.get_playback_queue_state(None, db_session).body)
+    assert saved["current_time"] == 99 and saved["context_queue"] == [{"id": 7}] and saved["volume"] == 0.8
+    playback.clear_playback_queue_state(None, db_session)
+    cleared = json.loads(playback.get_playback_queue_state(None, db_session).body)
+    assert cleared["context_queue"] == [] and cleared["current_time"] == 0 and cleared["volume"] == 0.8
+    assert playback.save_playback_progress(progress, None, db_session).status_code == 409
