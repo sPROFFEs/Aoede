@@ -4,6 +4,7 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -14,6 +15,7 @@ import auth_browser
 import database
 import deletion_service
 import downloader_worker_client
+import httpx
 import library_maintenance
 import loudness
 import manager
@@ -29,9 +31,11 @@ from aoede_config import settings
 from duplicate_service import MAX_CANDIDATES, find_similar_tracks
 from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from limiter import limiter
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session, aliased
+from starlette.background import BackgroundTask
 
 router = APIRouter(prefix="/admin")
 from shared_templates import templates
@@ -204,7 +208,7 @@ def admin_panel(request: Request, db: Session = Depends(get_db)):
     users = db.query(database.User).all()
 
     # Pool Status
-    u_gb, l_gb, pct = manager.get_pool_status(db)
+    u_gb, l_gb, pct = manager.get_pool_status(db, cached_only=True)
 
     return templates.TemplateResponse(
         request,
@@ -218,6 +222,7 @@ def admin_panel(request: Request, db: Session = Depends(get_db)):
             "stats": stats,
             "pool": {"used": u_gb, "limit": l_gb, "percent": pct},
         },
+        background=BackgroundTask(manager.refresh_pool_status_cache),
     )
 
 
@@ -235,7 +240,7 @@ def user_login_lock(user_id: int, db: Session = Depends(get_db), admin: database
 @router.get("/song-delete-requests")
 def song_delete_requests_inbox(request: Request, db: Session = Depends(get_db)):
     admin = get_current_admin(request, db)
-    pool_used, pool_limit, pool_pct = manager.get_pool_status(db)
+    pool_used, pool_limit, pool_pct = manager.get_pool_status(db, cached_only=True)
 
     requester = aliased(database.User)
     reviewer = aliased(database.User)
@@ -309,6 +314,7 @@ def song_delete_requests_inbox(request: Request, db: Session = Depends(get_db)):
             "pending_requests": pending_requests,
             "recent_reviews": recent_reviews,
         },
+        background=BackgroundTask(manager.refresh_pool_status_cache),
     )
 
 
@@ -518,7 +524,7 @@ def system_monitor(request: Request, db: Session = Depends(get_db)):
     disk = shutil.disk_usage("/saas-data")
 
     stats = {
-        "cpu_usage": psutil.cpu_percent(interval=1),
+        "cpu_usage": psutil.cpu_percent(interval=None),
         "ram": psutil.virtual_memory(),
         "disk_total": round(disk.total / (1024**3), 2),
         "disk_used": round(disk.used / (1024**3), 2),
@@ -527,7 +533,7 @@ def system_monitor(request: Request, db: Session = Depends(get_db)):
     }
 
     # Get Global Pool Status
-    pool_used, pool_limit, pool_pct = manager.get_pool_status(db)
+    pool_used, pool_limit, pool_pct = manager.get_pool_status(db, cached_only=True)
     build_info = operations_service.get_build_info()
     schema_status = operations_service.get_schema_status(db)
     backup_state = operations_service.get_backup_state(db)
@@ -562,6 +568,7 @@ def system_monitor(request: Request, db: Session = Depends(get_db)):
             "username": admin.username,
             "is_admin": True,
         },
+        background=BackgroundTask(manager.refresh_pool_status_cache),
     )
 
 
@@ -575,15 +582,19 @@ def api_downloader_status(db: Session = Depends(get_db), admin: database.User = 
 @router.get("/downloads")
 async def download_manager(request: Request, db: Session = Depends(get_db)):
     admin = get_current_admin(request, db)
-    pool_used, pool_limit, pool_pct = await asyncio.to_thread(manager.get_pool_status, db)
-    downloader = await asyncio.to_thread(downloader_worker_client.get_worker_status)
+    pool_used, pool_limit, pool_pct = manager.get_pool_status(db, cached_only=True)
+    downloader, providers = await asyncio.gather(
+        asyncio.to_thread(downloader_worker_client.get_worker_status),
+        asyncio.to_thread(downloader_worker_client.get_spotiflac_providers),
+        return_exceptions=True,
+    )
+    if isinstance(downloader, Exception):
+        downloader = {"available": False, "versions": {}}
     downloader["mode"] = downloader_worker_client.get_downloader_mode(db)
-    try:
-        providers = await asyncio.to_thread(downloader_worker_client.get_spotiflac_providers)
-    except Exception as exc:
-        logger.warning("Could not load SpotiFLAC provider status: %s", exc)
+    if isinstance(providers, Exception):
+        logger.warning("Could not load SpotiFLAC provider status: %s", providers)
+        downloader["provider_error"] = str(providers)
         providers = []
-        downloader["provider_error"] = str(exc)
     return templates.TemplateResponse(
         request,
         "admin_downloads.html",
@@ -595,6 +606,7 @@ async def download_manager(request: Request, db: Session = Depends(get_db)):
             "downloader": downloader,
             "providers": providers,
         },
+        background=BackgroundTask(manager.refresh_pool_status_cache),
     )
 
 
@@ -751,25 +763,76 @@ def update_downloader_mode(
     return RedirectResponse(f"/admin/downloads?msg=Downloader mode set to {labels[mode]}", status_code=303)
 
 
+def _tunnel_state():
+    try:
+        project = manager.client.containers.get("concierge").labels.get("com.docker.compose.project")
+        if project:
+            containers = manager.client.containers.list(
+                all=True,
+                filters={"label": [f"com.docker.compose.project={project}", "com.docker.compose.service=tunnel"]},
+            )
+            if containers:
+                tunnel = containers[0]
+                return f"{tunnel.status} · {int(tunnel.attrs.get('RestartCount', 0))} restarts"
+    except Exception:
+        logger.debug("Tunnel status unavailable", exc_info=True)
+    return "Unavailable"
+
+
+@router.get("/api/system-connectivity")
+@limiter.limit("6/minute")
+async def system_connectivity(request: Request, admin: database.User = Depends(get_current_admin)):
+    # Fixed destinations only. Container liveness cannot prove public reachability.
+    async def probe(kind):
+        start = time.monotonic()
+        try:
+            if kind == "dns":
+                await asyncio.get_running_loop().getaddrinfo("region1.v2.argotunnel.com", 7844)
+            elif kind == "https":
+                async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
+                    response = await client.head("https://github.com/")
+                    if response.status_code >= 400:
+                        return f"HTTP {response.status_code}"
+            else:
+                return await asyncio.to_thread(_tunnel_state)
+            return f"{round((time.monotonic() - start) * 1000)} ms"
+        except (OSError, httpx.HTTPError):
+            return "Failed"
+
+    async def bounded(kind):
+        try:
+            return await asyncio.wait_for(probe(kind), timeout=5)
+        except asyncio.TimeoutError:
+            return "Timed out"
+
+    keys = ("dns", "https", "tunnel")
+    results = await asyncio.gather(*(bounded(k) for k in keys))
+    return JSONResponse(dict(zip(keys, results)), headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/api/system-stats")
 def api_system_stats(
     request: Request,
     db: Session = Depends(get_db),
     admin: database.User = Depends(get_current_admin),
 ):
-    """JSON endpoint for live stats polling"""
-    # Collect stats (faster CPU interval for polling)
-    pool_used, pool_limit, pool_pct = manager.get_pool_status(db)
-
-    return {
-        "cpu_usage": psutil.cpu_percent(interval=0.1),
-        "ram": {
-            "percent": psutil.virtual_memory().percent,
-            "used_gb": round(psutil.virtual_memory().used / (1024**3), 2),
-            "total_gb": round(psutil.virtual_memory().total / (1024**3), 2),
+    pool_used, pool_limit, pool_pct = manager.get_pool_status(db, cached_only=True)
+    ram = psutil.virtual_memory()
+    disk = shutil.disk_usage("/saas-data")
+    return JSONResponse(
+        {
+            "cpu_usage": psutil.cpu_percent(interval=None),
+            "ram": {
+                "percent": ram.percent,
+                "used_gb": round(ram.used / (1024**3), 2),
+                "total_gb": round(ram.total / (1024**3), 2),
+            },
+            "pool": {"used": pool_used, "limit": pool_limit, "percent": pool_pct},
+            "disk": {"free_gb": round(disk.free / 1024**3, 2), "low": disk.free < storage_maintenance.MIN_FREE_BYTES},
         },
-        "pool": {"used": pool_used, "limit": pool_limit, "percent": pool_pct},
-    }
+        background=BackgroundTask(manager.refresh_pool_status_cache),
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/api/user-statistics")
@@ -1027,7 +1090,7 @@ def update_job_progress_page(
     job = operations_service.get_admin_job(db, job_id)
     if not job:
         return RedirectResponse("/admin/system?error=Update job not found", status_code=303)
-    pool_used, pool_limit, pool_pct = manager.get_pool_status(db)
+    pool_used, pool_limit, pool_pct = manager.get_pool_status(db, cached_only=True)
     updater_monitor_url = operations_service.get_update_monitor_path(job_id)
     updater_job_endpoint = f"/updater/api/jobs/{job_id}?access={operations_service.get_update_monitor_token(job_id)}"
     return templates.TemplateResponse(
@@ -1042,6 +1105,7 @@ def update_job_progress_page(
             "updater_monitor_url": updater_monitor_url,
             "updater_job_endpoint": updater_job_endpoint,
         },
+        background=BackgroundTask(manager.refresh_pool_status_cache),
     )
 
 
@@ -1464,7 +1528,7 @@ def _run_loudness_scan_job(job_id: int):
             finished=True,
         )
     finally:
-        operations_service.release_lock(db)
+        operations_service.release_lock(db, job_id)
         db.close()
 
 

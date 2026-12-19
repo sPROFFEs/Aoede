@@ -16,6 +16,7 @@ import manager
 import media_metadata
 import mutagen
 import source_registry
+import storage_maintenance
 import track_identity
 import utils
 import yt_dlp
@@ -386,18 +387,6 @@ class DownloadManager:
         job.error_log = None
         job.error_type = None
 
-        # --- VERIFICACIÓN DE CUOTA DE DISCO (GLOBAL POOL) ---
-        used_gb, limit_gb, percent = manager.get_pool_status(self.db)
-
-        # Buffer de seguridad (ej. 1GB libre necesario)
-        if used_gb >= limit_gb:
-            job.status = "failed"
-            job.current_file = "Download failed"
-            job.error_log = f"Global storage limit reached ({limit_gb}GB). Please free some space."
-            job.error_type = "storage_limit"
-            self.db.commit()
-            return
-
         job.status = "processing"
         job.progress_percent = 0
         job.engine_used = None
@@ -431,6 +420,21 @@ class DownloadManager:
             job.resolved_track_id = existing_track.id
             job.resolved_track_count = 1
             job.fallback_reason = "Reused an existing pool song matched by source or artist/title/version."
+            self.db.commit()
+            return
+
+        # Reusing a local song needs no staging space. Recheck queued work just
+        # before contacting a provider, even if the quota passed at submission.
+        try:
+            storage_maintenance.require_free_space("/saas-data")
+            used_gb, limit_gb, _ = manager.get_pool_status(self.db)
+            if used_gb >= limit_gb:
+                raise OSError(f"Global storage limit reached ({limit_gb}GB). Please free some space.")
+        except OSError as exc:
+            job.status = "failed"
+            job.current_file = "Download failed"
+            job.error_type = "storage_limit"
+            job.error_log = str(exc)
             self.db.commit()
             return
 

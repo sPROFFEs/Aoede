@@ -5,6 +5,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import database
+from sqlalchemy.exc import IntegrityError
 
 logger = logging.getLogger(__name__)
 
@@ -258,12 +259,48 @@ def acquire_lock(db, job_id: int | None):
         return False
     lock = database.AdminOperationLock(name=GLOBAL_OPERATION_LOCK, job_id=job_id, expires_at=_lock_expiry())
     db.add(lock)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if db.query(database.AdminOperationLock).filter_by(name=GLOBAL_OPERATION_LOCK).first():
+            return False
+        raise
     return True
 
 
-def release_lock(db):
-    db.query(database.AdminOperationLock).filter(database.AdminOperationLock.name == GLOBAL_OPERATION_LOCK).delete(
-        synchronize_session=False
-    )
+def release_lock(db, job_id: int | None):
+    # A rejected or superseded job must never unlock another operation.
+    db.query(database.AdminOperationLock).filter(
+        database.AdminOperationLock.name == GLOBAL_OPERATION_LOCK,
+        database.AdminOperationLock.job_id == job_id,
+    ).delete(synchronize_session=False)
     db.commit()
+
+
+def recover_interrupted_updates(db):
+    """The updater survives a Concierge restart. Only expire abandoned attempts."""
+    now = utcnow()
+    cutoff = now - timedelta(minutes=LOCK_TIMEOUT_MINUTES)
+    lock = db.query(database.AdminOperationLock).filter_by(name=GLOBAL_OPERATION_LOCK).first()
+    for job in db.query(database.AdminJob).filter(
+        database.AdminJob.job_type == "apply_update",
+        database.AdminJob.status.in_(["queued", "running"]),
+        database.AdminJob.started_at < cutoff,
+    ):
+        if lock and lock.job_id == job.id and not _should_reclaim_lock(db, lock):
+            continue
+        if last_job_activity(job) >= cutoff:
+            continue
+        job.status = "failed"
+        job.finished_at = now
+        job.message = "Update interrupted. Apply the update again to complete deployment."
+    db.commit()
+
+
+def last_job_activity(job):
+    try:
+        stamp = json.loads(job.details_json or "{}").get("last_heartbeat_at")
+        return _as_utc(datetime.fromisoformat(stamp))
+    except (ValueError, TypeError, AttributeError):
+        return _as_utc(job.started_at)

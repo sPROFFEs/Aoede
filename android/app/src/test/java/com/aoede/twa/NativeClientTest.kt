@@ -122,7 +122,11 @@ class NativeClientTest {
         player.setVolume(.4f)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
             .idleFor(java.time.Duration.ofSeconds(11))
-        assertEquals(.4, app.nativeLibrary.get("snapshot", "queue")!!.getDouble("volume"), .001)
+        val saved = app.nativeLibrary.get("snapshot", "queue")!!
+        assertEquals(.4, saved.getDouble("volume"), .001)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(java.time.Duration.ofSeconds(11))
+        assertEquals(saved.getString("snapshot"), app.nativeLibrary.get("snapshot", "queue")!!.getString("snapshot"))
         player.release()
         assertNull(scheduled())
     }
@@ -864,6 +868,23 @@ class NativeClientTest {
         assertArrayEquals(original, unchanged)
         assertEquals(1f, NativeAudioProcessor.replayGain(Double.NaN, 1.0))
         assertTrue(NativeAudioProcessor.replayGain(20.0, 2.0) <= .4951f)
+    }
+
+    @Test
+    fun checkpointBelongsOnlyToItsOwnQueue() {
+        context()
+        val player = app.nativePlayback
+        val song = JSONObject().put("id", 7).put("db_id", 7).put("duration", 90)
+        player.play(listOf(song), autoplay = false)
+        player.stop()
+        val saved = app.nativeLibrary.get("snapshot", "queue")!!
+        val checkpoint = JSONObject().put("snapshot", saved.getString("snapshot")).put("position", 24000)
+        app.nativeLibrary.put("snapshot", "queue-progress", checkpoint)
+        player.restore()
+        assertEquals(24000L, player.position)
+        app.nativeLibrary.put("snapshot", "queue-progress", checkpoint.put("snapshot", "old"))
+        player.restore()
+        assertEquals(saved.getLong("position"), player.position)
     }
 
     @Test

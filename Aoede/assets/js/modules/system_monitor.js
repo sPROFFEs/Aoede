@@ -5,55 +5,78 @@ export function initSystemMonitor(root = document) {
   if (!monitor || monitor.dataset.initialized === 'true') return;
   monitor.dataset.initialized = 'true';
 
-  const cpuValue = document.getElementById('cpu-value');
-  const cpuBar = document.getElementById('cpu-bar');
-  const ramValue = document.getElementById('ram-value');
-  const ramSub = document.getElementById('ram-sub');
-  const ramBar = document.getElementById('ram-bar');
-  const poolValue = document.getElementById('pool-value');
-  const poolSub = document.getElementById('pool-sub');
-  const poolBar = document.getElementById('pool-bar');
-  const confirmBackdrop = document.getElementById('monitor-confirm-backdrop');
-  const confirmTitle = document.getElementById('monitor-confirm-title');
-  const confirmMessage = document.getElementById('monitor-confirm-message');
-  const confirmCancel = document.getElementById('monitor-confirm-cancel');
-  const confirmSubmit = document.getElementById('monitor-confirm-submit');
-  const wrappedRegenerateForm = document.getElementById('wrapped-regenerate-form');
-  const wrappedRegenerateSubmit = document.getElementById('wrapped-regenerate-submit');
-  const userStatisticsPeriod = document.getElementById('user-statistics-period');
-  const userStatisticsSort = document.getElementById('user-statistics-sort');
-  const userStatisticsRefresh = document.getElementById('user-statistics-refresh');
-  const userStatisticsStatus = document.getElementById('user-statistics-status');
-  const userStatisticsBody = document.getElementById('user-statistics-body');
-  const userStatisticsUsers = document.getElementById('user-statistics-users');
-  const userStatisticsActive = document.getElementById('user-statistics-active');
-  const userStatisticsListens = document.getElementById('user-statistics-listens');
-  const userStatisticsTime = document.getElementById('user-statistics-time');
-  const userStatisticsPrev = document.getElementById('user-statistics-prev');
-  const userStatisticsNext = document.getElementById('user-statistics-next');
-  const userStatisticsPage = document.getElementById('user-statistics-page');
+  const byId = (id) => document.getElementById(id);
+  const cpuValue = byId('cpu-value');
+  const cpuBar = byId('cpu-bar');
+  const ramValue = byId('ram-value');
+  const ramSub = byId('ram-sub');
+  const ramBar = byId('ram-bar');
+  const poolValue = byId('pool-value');
+  const poolSub = byId('pool-sub');
+  const poolBar = byId('pool-bar');
+  const confirmBackdrop = byId('monitor-confirm-backdrop');
+  const confirmTitle = byId('monitor-confirm-title');
+  const confirmMessage = byId('monitor-confirm-message');
+  const confirmCancel = byId('monitor-confirm-cancel');
+  const confirmSubmit = byId('monitor-confirm-submit');
+  const wrappedRegenerateForm = byId('wrapped-regenerate-form');
+  const wrappedRegenerateSubmit = byId('wrapped-regenerate-submit');
+  const userField = (id) => byId(`user-statistics-${id}`);
+  const usersPeriod = userField('period');
+  const usersSort = userField('sort');
+  const usersRefresh = userField('refresh');
+  const usersStatus = userField('status');
+  const usersBody = userField('body');
+  const userCount = userField('users');
+  const usersActive = userField('active');
+  const usersListens = userField('listens');
+  const usersTime = userField('time');
+  const usersPrev = userField('prev');
+  const usersNext = userField('next');
+  const usersPage = userField('page');
+  const freeSpace = byId('monitor-free-space');
+  const networkCheck = byId('monitor-check-network');
+  const networkResult = byId('monitor-network-result');
+  networkCheck?.addEventListener('click', async () => {
+    if (!networkResult || networkCheck.disabled) return;
+    networkCheck.disabled = true;
+    networkResult.textContent = 'Checking server connectivity…';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9000);
+    try {
+      const response = await fetch('/admin/api/system-connectivity', { signal: controller.signal, cache: 'no-store' });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      networkResult.textContent = `Cloudflare DNS · ${data.dns} / GitHub HTTPS · ${data.https} / Tunnel container · ${data.tunnel}`;
+    } catch {
+      networkResult.textContent = 'Check unavailable. Try again in a minute.';
+    } finally {
+      clearTimeout(timeout);
+      networkCheck.disabled = false;
+    }
+  });
   let pendingForm = null;
   let confirmTrigger = null;
   let statsTimer = null;
   let statsController = null;
-  let userStatisticsTimer = null;
-  let userStatisticsController = null;
+  let usersTimer = null;
+  let usersController = null;
   let stopped = false;
-  let userStatisticsOffset = 0;
-  const userStatisticsLimit = 25;
+  let usersOffset = 0;
+  const usersLimit = 25;
   const isVisible = (node) => node && !node.closest('[data-settings-panel]')?.hidden;
 
   function stopPolling() {
     stopped = true;
     if (statsTimer) clearInterval(statsTimer);
-    if (userStatisticsTimer) clearInterval(userStatisticsTimer);
+    if (usersTimer) clearInterval(usersTimer);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('online', handleVisibilityChange);
     statsTimer = null;
-    userStatisticsTimer = null;
+    usersTimer = null;
     statsController?.abort();
-    userStatisticsController?.abort();
-    userStatisticsController = null;
+    usersController?.abort();
+    usersController = null;
   }
 
   async function refreshStats() {
@@ -77,6 +100,10 @@ export function initSystemMonitor(root = document) {
       if (ramValue) ramValue.textContent = data.ram.percent;
       if (ramSub) ramSub.textContent = `${data.ram.used_gb}GB / ${data.ram.total_gb}GB`;
       if (ramBar) ramBar.style.width = `${data.ram.percent}%`;
+      if (freeSpace && data.disk) {
+        freeSpace.textContent = `${data.disk.free_gb} GiB free on disk${data.disk.low ? ' · Low space' : ''}`;
+        freeSpace.style.color = data.disk.low ? 'var(--monitor-red)' : '';
+      }
       if (poolValue) poolValue.textContent = data.pool.percent;
       if (poolSub) poolSub.textContent = `${data.pool.used}GB used of ${data.pool.limit}GB`;
       if (poolBar) {
@@ -106,15 +133,14 @@ export function initSystemMonitor(root = document) {
 
   function renderUserStatistics(data) {
     const totals = data.totals || {};
-    if (userStatisticsUsers) userStatisticsUsers.textContent = Number(totals.users || 0).toLocaleString();
-    if (userStatisticsActive) userStatisticsActive.textContent = Number(totals.active_users || 0).toLocaleString();
-    if (userStatisticsListens)
-      userStatisticsListens.textContent = Number(totals.qualified_listens || 0).toLocaleString();
-    if (userStatisticsTime) userStatisticsTime.textContent = formatListeningTime(totals.listening_seconds);
+    if (userCount) userCount.textContent = Number(totals.users || 0).toLocaleString();
+    if (usersActive) usersActive.textContent = Number(totals.active_users || 0).toLocaleString();
+    if (usersListens) usersListens.textContent = Number(totals.qualified_listens || 0).toLocaleString();
+    if (usersTime) usersTime.textContent = formatListeningTime(totals.listening_seconds);
 
     const users = Array.isArray(data.users) ? data.users : [];
-    if (userStatisticsBody) {
-      userStatisticsBody.innerHTML = users.length
+    if (usersBody) {
+      usersBody.innerHTML = users.length
         ? users
             .map((user) => {
               const topTrack = user.top_track
@@ -151,13 +177,13 @@ export function initSystemMonitor(root = document) {
     const pagination = data.pagination || {};
     const total = Number(pagination.total || 0);
     const start = total ? Number(pagination.offset || 0) + 1 : 0;
-    const end = Math.min(Number(pagination.offset || 0) + Number(pagination.limit || userStatisticsLimit), total);
-    if (userStatisticsPage) userStatisticsPage.textContent = `${start}–${end} of ${total}`;
-    if (userStatisticsPrev) userStatisticsPrev.disabled = userStatisticsOffset <= 0;
-    if (userStatisticsNext) userStatisticsNext.disabled = userStatisticsOffset + userStatisticsLimit >= total;
-    if (userStatisticsStatus) {
-      userStatisticsStatus.textContent = `Updated ${formatDate(data.generated_at)} · refreshes every 30 seconds`;
-      userStatisticsStatus.classList.remove('error');
+    const end = Math.min(Number(pagination.offset || 0) + Number(pagination.limit || usersLimit), total);
+    if (usersPage) usersPage.textContent = `${start}–${end} of ${total}`;
+    if (usersPrev) usersPrev.disabled = usersOffset <= 0;
+    if (usersNext) usersNext.disabled = usersOffset + usersLimit >= total;
+    if (usersStatus) {
+      usersStatus.textContent = `Updated ${formatDate(data.generated_at)} · refreshes every 30 seconds`;
+      usersStatus.classList.remove('error');
     }
   }
 
@@ -167,25 +193,25 @@ export function initSystemMonitor(root = document) {
       document.hidden ||
       !navigator.onLine ||
       !monitor.isConnected ||
-      !isVisible(userStatisticsBody) ||
-      (!force && userStatisticsController)
+      !isVisible(usersBody) ||
+      (!force && usersController)
     )
       return;
-    userStatisticsController?.abort();
+    usersController?.abort();
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(new Error('Statistics request timed out.')), 12000);
-    userStatisticsController = controller;
-    if (userStatisticsRefresh) userStatisticsRefresh.disabled = true;
-    if (userStatisticsStatus) userStatisticsStatus.textContent = 'Refreshing user statistics…';
-    const period = userStatisticsPeriod?.value || '30d';
-    const sort = userStatisticsSort?.value || 'listening_seconds';
+    usersController = controller;
+    if (usersRefresh) usersRefresh.disabled = true;
+    if (usersStatus) usersStatus.textContent = 'Refreshing user statistics…';
+    const period = usersPeriod?.value || '30d';
+    const sort = usersSort?.value || 'listening_seconds';
     const order = sort === 'username' ? 'asc' : 'desc';
     const params = new URLSearchParams({
       period,
       sort,
       order,
-      limit: String(userStatisticsLimit),
-      offset: String(userStatisticsOffset)
+      limit: String(usersLimit),
+      offset: String(usersOffset)
     });
     try {
       const response = await fetch(`/admin/api/user-statistics?${params}`, {
@@ -193,27 +219,27 @@ export function initSystemMonitor(root = document) {
         signal: controller.signal
       });
       if (response.status === 401 || response.status === 403) {
-        if (userStatisticsStatus) {
-          userStatisticsStatus.textContent = 'Admin session expired. Sign in again to refresh statistics.';
-          userStatisticsStatus.classList.add('error');
+        if (usersStatus) {
+          usersStatus.textContent = 'Admin session expired. Sign in again to refresh statistics.';
+          usersStatus.classList.add('error');
         }
         stopPolling();
         return;
       }
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-      if (userStatisticsController === controller) renderUserStatistics(data);
+      if (usersController === controller) renderUserStatistics(data);
     } catch (error) {
-      if (error.name === 'AbortError' || userStatisticsController !== controller) return;
-      if (userStatisticsStatus) {
-        userStatisticsStatus.textContent = error.message || 'Unable to load user statistics.';
-        userStatisticsStatus.classList.add('error');
+      if (error.name === 'AbortError' || usersController !== controller) return;
+      if (usersStatus) {
+        usersStatus.textContent = error.message || 'Unable to load user statistics.';
+        usersStatus.classList.add('error');
       }
     } finally {
       clearTimeout(timeout);
-      if (userStatisticsController === controller) {
-        userStatisticsController = null;
-        if (userStatisticsRefresh) userStatisticsRefresh.disabled = false;
+      if (usersController === controller) {
+        usersController = null;
+        if (usersRefresh) usersRefresh.disabled = false;
       }
     }
   }
@@ -284,21 +310,21 @@ export function initSystemMonitor(root = document) {
     refreshIcons(wrappedRegenerateSubmit);
   });
 
-  userStatisticsPeriod?.addEventListener('change', () => {
-    userStatisticsOffset = 0;
+  usersPeriod?.addEventListener('change', () => {
+    usersOffset = 0;
     refreshUserStatistics(true);
   });
-  userStatisticsSort?.addEventListener('change', () => {
-    userStatisticsOffset = 0;
+  usersSort?.addEventListener('change', () => {
+    usersOffset = 0;
     refreshUserStatistics(true);
   });
-  userStatisticsRefresh?.addEventListener('click', () => refreshUserStatistics(true));
-  userStatisticsPrev?.addEventListener('click', () => {
-    userStatisticsOffset = Math.max(0, userStatisticsOffset - userStatisticsLimit);
+  usersRefresh?.addEventListener('click', () => refreshUserStatistics(true));
+  usersPrev?.addEventListener('click', () => {
+    usersOffset = Math.max(0, usersOffset - usersLimit);
     refreshUserStatistics(true);
   });
-  userStatisticsNext?.addEventListener('click', () => {
-    userStatisticsOffset += userStatisticsLimit;
+  usersNext?.addEventListener('click', () => {
+    usersOffset += usersLimit;
     refreshUserStatistics(true);
   });
   const tabs = monitor.querySelector('.settings-tabbar');
@@ -311,5 +337,5 @@ export function initSystemMonitor(root = document) {
   refreshStats();
   refreshUserStatistics();
   statsTimer = window.setInterval(refreshStats, 10000);
-  userStatisticsTimer = window.setInterval(refreshUserStatistics, 30000);
+  usersTimer = window.setInterval(refreshUserStatistics, 30000);
 }

@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable, Collection
 from contextvars import ContextVar
 from time import perf_counter
@@ -8,6 +9,8 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+logger = logging.getLogger(__name__)
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -78,7 +81,12 @@ class RequestContextMiddleware:
         async def send_with_security_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
-                headers.append("Server-Timing", f"aoede;dur={(perf_counter() - started) * 1000:.1f}")
+                elapsed_ms = (perf_counter() - started) * 1000
+                headers.append("Server-Timing", f"aoede;dur={elapsed_ms:.1f}")
+                if elapsed_ms >= 2000:
+                    # Only the route template, never query strings, path values or headers.
+                    route = getattr(scope.get("route"), "path", "unmatched")
+                    logger.warning("Slow response headers for %s (%s, %.0f ms)", route, message["status"], elapsed_ms)
                 # Routing slash redirects must keep the client's scheme/port,
                 # even when an HTTPS tunnel reaches the backend over HTTP.
                 if 300 <= message["status"] < 400 and "location" in headers:

@@ -27,7 +27,8 @@ def test_synchronous_request_handlers_run_in_fastapi_threadpool():
         ),
         "routers/music/recommendations.py": ("discovery_feed",),
         "routers/music/streaming.py": ("stream_track", "stream_track_authorized", "get_track_gain", "get_random_track"),
-        "routers/federation.py": ("federation_stream",),
+        "routers/federation.py": ("federation_stream", "federation_health", "federation_stats", "federation_catalog"),
+        "routers/music/playback_state.py": ("save_playback_queue_state", "save_playback_progress"),
     }
 
     for relative_path, names in handlers.items():

@@ -7,6 +7,17 @@ import shutil
 import time
 from pathlib import Path
 
+MIN_FREE_BYTES = 1024**3
+
+
+def require_free_space(path, reserve=MIN_FREE_BYTES):
+    free = shutil.disk_usage(path).free
+    if free < reserve:
+        raise OSError(
+            f"Low disk space ({free / 1024**3:.2f} GiB free). Free at least {reserve / 1024**3:.1f} GiB before retrying."
+        )
+
+
 TRASH_EXTENSIONS = {".part", ".ytdl", ".tmp", ".cache"}
 DEFAULT_MINIMUM_AGE_SECONDS = 24 * 60 * 60
 

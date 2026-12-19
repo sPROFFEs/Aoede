@@ -157,3 +157,31 @@ def test_redirect_middleware_preserves_external_authorities(location):
     )
     asyncio.run(middleware(_http_scope(), _receive, capture))
     assert Headers(raw=messages[0]["headers"])["location"] == location
+
+
+def test_slow_response_log_uses_route_template_only(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    import request_middleware
+
+    clock = iter([1.0, 3.5])
+    monkeypatch.setattr(request_middleware, "perf_counter", lambda: next(clock))
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    async def capture(message):
+        assert Headers(raw=message["headers"])["server-timing"] == "aoede;dur=2500.0"
+
+    middleware = RequestContextMiddleware(
+        app,
+        language_context=ContextVar("lang"),
+        supported_languages={"en"},
+        default_language="en",
+        validate_request=lambda _: None,
+    )
+    scope = _http_scope()
+    scope.update(path="/private/alice", query_string=b"access=example", route=SimpleNamespace(path="/private/{user}"))
+    asyncio.run(middleware(scope, _receive, capture))
+    assert "/private/{user}" in caplog.text
+    assert "alice" not in caplog.text and "example" not in caplog.text

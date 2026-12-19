@@ -291,7 +291,7 @@ def _peer_viewer(peer, request, *, required=False):
 
 @router.get("/api/federation/users")
 @router.get("/api/federation/users/{user_id}")
-async def federation_users(
+def federation_users(
     request: Request,
     user_id: int | None = None,
     db: Session = Depends(get_db),
@@ -310,7 +310,7 @@ async def federation_users(
 
 
 @router.get("/api/federation/collections")
-async def federation_collections(
+def federation_collections(
     request: Request,
     shared: bool = False,
     db: Session = Depends(get_db),
@@ -372,7 +372,7 @@ async def federation_image(
     from . import user as user_routes
     from .music import playlists, streaming
 
-    peer = _verify_federation_token(db, request, authorization)
+    peer = await run_in_threadpool(_verify_federation_token, db, request, authorization)
     request.state.federation_user = _peer_viewer(peer, request)
     if kind == "avatar":
         user = db.query(database.User).filter_by(id=item_id, is_active=True, is_service_account=False).first()
@@ -411,7 +411,7 @@ async def federation_collection(
 ):
     from .music import playlists
 
-    peer = _verify_federation_token(db, request, authorization)
+    peer = await run_in_threadpool(_verify_federation_token, db, request, authorization)
     viewer = _peer_viewer(peer, request, required=request.method != "GET")
     request.state.federation_user = viewer
     playlist = playlists.get_playlist_or_404(db, playlist_id, viewer)
@@ -597,7 +597,7 @@ async def federation_parties(
     authorization: str | None = Header(default=None),
 ):
     """List active federated party rooms on this instance for peers."""
-    peer = _verify_federation_token(db, request, authorization)
+    peer = await run_in_threadpool(_verify_federation_token, db, request, authorization)
     rooms = (
         db.query(database.PartyRoom)
         .filter(database.PartyRoom.is_federated.is_(True))
@@ -621,7 +621,7 @@ async def federation_party(
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    peer = _verify_federation_token(db, request, authorization)
+    peer = await run_in_threadpool(_verify_federation_token, db, request, authorization)
     try:
         room = party_service.get_room(db, room_id)
         if not party_service.visible_to_peer(room, peer):
@@ -698,7 +698,7 @@ async def federation_party(
 
 
 @router.get("/api/federation/health")
-async def federation_health(
+def federation_health(
     request: Request,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
@@ -710,7 +710,7 @@ async def federation_health(
 
 
 @router.get("/api/federation/stats")
-async def federation_stats(
+def federation_stats(
     request: Request,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
@@ -721,7 +721,7 @@ async def federation_stats(
 
 
 @router.get("/api/federation/catalog")
-async def federation_catalog(
+def federation_catalog(
     request: Request,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),

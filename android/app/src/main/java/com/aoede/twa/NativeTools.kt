@@ -2940,6 +2940,13 @@ class NativeTools(private val ui: NativeUi) {
             overview.addView(metrics)
             monitorPolling(overview, owner, 10000, { "/admin/api/system-stats" }) { result ->
                 metrics.removeAllViews()
+                result.optJSONObject("disk")?.let { disk ->
+                    val low = disk.optBoolean("low")
+                    ui.label(
+                        "${disk.optDouble("free_gb")} GiB free on disk" + if (low) " · Low space" else "",
+                        14, metrics, if (low) 0xffdc2626.toInt() else ui.muted,
+                    )
+                }
                 val ram = result.optJSONObject("ram") ?: JSONObject()
                 val pool = result.optJSONObject("pool") ?: JSONObject()
                 monitorMetric(
@@ -2973,6 +2980,18 @@ class NativeTools(private val ui: NativeUi) {
             )
             val operations =
                 ui.panel("Operations", "Server storage and scheduled work.", "settings", overview)
+            val networkResult = ui.label("Test connectivity from the server.", 14, operations, ui.muted)
+            val network = ui.button("Check connectivity", operations) {}
+            network.setOnClickListener {
+                network.isEnabled = false
+                networkResult.text = "Checking connectivity…"
+                api.execute({ api.request("/admin/api/system-connectivity") }) { result, _ ->
+                    network.isEnabled = true
+                    networkResult.text = if (result is JSONObject)
+                        "Cloudflare DNS · ${result.optString("dns")}\nGitHub HTTPS · ${result.optString("https")}\nTunnel container · ${result.optString("tunnel")}"
+                    else "Check unavailable. Try again in a minute."
+                }
+            }
             val limit =
                 ui.labelledField("Pool limit (GB)", operations).apply {
                     inputType = android.text.InputType.TYPE_CLASS_NUMBER

@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from http_client import http_client
 from shared_templates import templates
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
 from .core import get_current_user_safe, get_db
 
@@ -61,12 +62,13 @@ def radio_page(request: Request, db: Session = Depends(get_db)):
         return RedirectResponse("/login")
 
     # Pool Status
-    u_gb, l_gb, pct = manager.get_pool_status(db)
+    u_gb, l_gb, pct = manager.get_pool_status(db, cached_only=True)
 
     return templates.TemplateResponse(
         request,
         "radio.html",
         {"request": request, "username": user.username, "pool": {"used": u_gb, "limit": l_gb, "percent": pct}},
+        background=BackgroundTask(manager.refresh_pool_status_cache),
     )
 
 

@@ -149,6 +149,14 @@ class NativePlayback(private val app: AoedeApp) {
     private var savedShuffle = false
     private var savedRepeat = Player.REPEAT_MODE_OFF
     private var lastSaved = 0L
+    private var savedVolume = 1f
+    private var snapshotId = ""
+    private var compactQueueScope: String? = null
+    private var lastRemoteSave = 0L
+    private var remoteStamp: String? = null
+    private var syncRunning = false
+    private var syncPending = false
+    private var remoteSuperseded = false
     private val saveRemote = Runnable { syncQueue() }
     var sleepTimerMinutes: Int = 0
         private set
@@ -249,9 +257,9 @@ class NativePlayback(private val app: AoedeApp) {
                     publish()
                     onChanged?.invoke()
                 }
-                if (now - lastSaved >= 10000) {
-                    lastSaved = now
-                    persist()
+                if (now - lastSaved >= 10000 && party == null) {
+                    if (volume != savedVolume) persist()
+                    else if (active) checkpoint(now)
                 }
                 handler.postDelayed(this, if (active) 100 else 1000)
             }
@@ -293,6 +301,7 @@ class NativePlayback(private val app: AoedeApp) {
                 p.addListener(
                     object : Player.Listener {
                         override fun onIsPlayingChanged(isPlaying: Boolean) {
+                            if (!isPlaying && lastTick > 0) checkpoint(android.os.SystemClock.elapsedRealtime(), true)
                             lastTick = 0
                             handler.removeCallbacks(tick)
                             handler.post(tick)
@@ -877,9 +886,34 @@ class NativePlayback(private val app: AoedeApp) {
         }
     }
 
+    // Frequent position checkpoints never re-encode the library or rewrite the queue.
+    // Key them to the full snapshot so late background work cannot move a new queue.
+    private fun checkpoint(now: Long, paused: Boolean = false) {
+        if (party != null || presentation != null || snapshotId.isEmpty() || tracks.isEmpty()) return
+        val scope = ownerScope ?: return
+        val id = snapshotId
+        val at = position
+        lastSaved = now
+        app.nativeApi.execute({
+            app.nativeLibrary.put(
+                "snapshot", "queue-progress",
+                JSONObject().put("snapshot", id).put("position", at), scope,
+            )
+        }) { _, _ -> }
+        if (!remoteSuperseded && (paused || now - lastRemoteSave >= 30000)) {
+            handler.removeCallbacks(saveRemote)
+            handler.postDelayed(saveRemote, 800)
+        }
+    }
+
     fun persist() {
         if (tracks.isEmpty() || party != null) return
         val scope = ownerScope ?: return
+        lastSaved = android.os.SystemClock.elapsedRealtime()
+        savedVolume = volume
+        snapshotId = UUID.randomUUID().toString()
+        remoteStamp = null
+        remoteSuperseded = false
         savedShuffle = engine?.shuffleModeEnabled ?: savedShuffle
         savedRepeat = engine?.repeatMode ?: savedRepeat
         runCatching {
@@ -887,6 +921,7 @@ class NativePlayback(private val app: AoedeApp) {
                 "snapshot",
                 "queue",
                 JSONObject()
+                    .put("snapshot", snapshotId)
                     .put("tracks", JSONArray(tracks.map(NativeTrack::portable)))
                     .put("index", index)
                     .put("position", position)
@@ -937,12 +972,46 @@ class NativePlayback(private val app: AoedeApp) {
 
     private fun syncQueue() {
         if (tracks.isEmpty() || party != null || presentation != null || !ownsAccount()) return
+        if (remoteSuperseded) return
+        if (syncRunning) {
+            syncPending = true
+            return
+        }
         val scope = app.nativeApi.scope
-        val data = remoteQueueState()
+        val id = snapshotId
+        val stamp = remoteStamp
+        val data = if (stamp == null) remoteQueueState().apply {
+            if (compactQueueScope == scope) {
+                remove("original_context_queue")
+                put("original_matches_context", true)
+            }
+        } else JSONObject()
+            .put("updated_at", stamp)
+            .put("current_time", position.coerceAtLeast(0) / 1000)
+            .put("was_playing", playing)
+        syncRunning = true
+        lastRemoteSave = android.os.SystemClock.elapsedRealtime()
         app.nativeApi.execute({
             if (scope != app.nativeApi.scope) error("Account changed")
-            app.nativeApi.request("/api/playback/queue-state", "PUT", data)
-        }) { _, _ ->
+            if (stamp == null) app.nativeApi.request("/api/playback/queue-state", "PUT", data)
+            else app.nativeApi.request("/api/playback/queue-state/progress", "POST", data)
+        }) { result, error ->
+            syncRunning = false
+            if (scope == app.nativeApi.scope && id == snapshotId) {
+                if (result is JSONObject && result.optBoolean("progress_sync")) {
+                    compactQueueScope = scope
+                    remoteStamp = result.optString("updated_at").takeIf { it.isNotBlank() }
+                } else if (error is NativeApi.Failure && error.code in listOf(404, 405)) {
+                    compactQueueScope = null
+                    remoteStamp = null
+                }
+                if (error is NativeApi.Failure && error.code == 409) remoteSuperseded = true
+            }
+            if (syncPending) {
+                syncPending = false
+                handler.removeCallbacks(saveRemote)
+                handler.post(saveRemote)
+            }
         }
     }
 
@@ -963,12 +1032,19 @@ class NativePlayback(private val app: AoedeApp) {
         tracks = NativeTrack.items(saved)
         savedIndex = saved.optInt("index").coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
         savedPosition = saved.optLong("position")
+        snapshotId = saved.optString("snapshot")
+        if (snapshotId.isNotBlank()) {
+            val progress = runCatching { app.nativeLibrary.get("snapshot", "queue-progress", scope) }.getOrNull()
+            if (progress?.optString("snapshot") == snapshotId)
+                savedPosition = progress.optLong("position", savedPosition).coerceAtLeast(0)
+        }
         savedShuffle = saved.optBoolean("shuffle")
         savedRepeat = saved.optInt("repeat", Player.REPEAT_MODE_OFF).coerceIn(0, 2)
         playbackHistory.clear()
         forwardHistory.clear()
         lastPlayedIndex = savedIndex
         setVolume(saved.optDouble("volume", 1.0).toFloat())
+        savedVolume = volume
     }
 
     fun present(controls: (String, Long) -> Unit): Boolean {
@@ -1004,6 +1080,8 @@ class NativePlayback(private val app: AoedeApp) {
         engine?.stop()
         engine?.release()
         engine = null
+        snapshotId = ""
+        handler.removeCallbacks(saveRemote)
         handler.removeCallbacks(tick)
         handler.removeCallbacks(sleep)
         playbackHistory.clear()

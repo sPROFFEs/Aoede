@@ -67,9 +67,16 @@
             </div>
             <div class="monitor-card-value"><strong id="pool-value">{{ pool.percent }}</strong><span>%</span></div>
             <div class="monitor-card-label" id="pool-sub">{{ pool.used }}GB used of {{ pool.limit }}GB</div>
-            <div class="monitor-card-label">Pool limit is the maximum shared storage available for all users and downloads.</div>
+            <div class="monitor-card-label" id="monitor-free-space" role="status">{{ stats.disk_free }} GiB free on disk{% if stats.disk_free < 1 %} · Low space{% endif %}</div>
             <div class="monitor-progress"><span id="pool-bar" style="width: {{ pool.percent }}%; background: {% if pool.percent > 90 %}var(--monitor-red){% else %}var(--monitor-blue){% endif %};"></span></div>
         </article>
+    </section>
+
+    <section class="monitor-panel" data-settings-panel="overview">
+        <button type="button" class="monitor-button" id="monitor-check-network">
+            <i data-lucide="activity"></i><span>Check connectivity</span>
+        </button>
+        <p id="monitor-network-result" class="monitor-field-help" role="status">Check Cloudflare DNS, GitHub HTTPS and the tunnel container from this server.</p>
     </section>
 
     <section class="monitor-panel monitor-user-statistics" id="user-statistics-panel" data-settings-panel="statistics">

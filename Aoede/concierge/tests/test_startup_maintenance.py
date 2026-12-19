@@ -202,3 +202,108 @@ def test_short_remote_requests_share_connection_pool_and_shutdown_closes_provide
     assert "lastfm_service.lastfm_service.client.aclose()" in main_source
     assert "musicbrainz_service.musicbrainz_service.client.aclose()" in main_source
     assert "spotify_service.spotify_service.client.aclose()" in main_source
+
+
+def test_queue_progress_is_account_scoped_and_rejects_late_updates(main_app, db_session, monkeypatch):
+    import json
+
+    from routers.music import playback_state as playback
+
+    user = database.User(username="listener", hashed_password="unused")
+    other = database.User(username="other", hashed_password="unused")
+    db_session.add_all([user, other])
+    db_session.commit()
+    monkeypatch.setattr(playback, "get_current_user_safe", lambda *_: user)
+    tracks = [{"id": 1, "title": "Track"}]
+    payload = playback.PlaybackQueueStateRequest(context_queue=tracks, original_matches_context=True)
+    response = playback.save_playback_queue_state(payload, None, db_session)
+    data = json.loads(response.body)
+    assert data["progress_sync"]
+    update = playback.PlaybackProgress(updated_at=data["updated_at"], current_time=15, was_playing=True)
+    monkeypatch.setattr(playback, "get_current_user_safe", lambda *_: None)
+    assert playback.save_playback_progress(update, None, db_session).status_code == 401
+    monkeypatch.setattr(playback, "get_current_user_safe", lambda *_: other)
+    assert playback.save_playback_progress(update, None, db_session).status_code == 409
+    monkeypatch.setattr(playback, "get_current_user_safe", lambda *_: user)
+    assert playback.save_playback_progress(update, None, db_session).status_code == 200
+    assert playback.save_playback_progress(update, None, db_session).status_code == 409
+    state = db_session.query(database.PlaybackQueueState).one()
+    assert state.current_time == 15 and state.was_playing
+    assert json.loads(state.context_queue_json) == json.loads(state.original_context_queue_json) == tracks
+
+
+def test_restore_does_not_revive_backup_lock_or_overwrite_live_data_on_invalid_input(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    import backup_service
+
+    snapshot = tmp_path / "snapshot.db"
+    live = tmp_path / "live.db"
+    monkeypatch.setattr(backup_service.ops, "DB_FILE_PATH", str(live))
+    monkeypatch.setattr(database, "engine", MagicMock())
+    with closing(sqlite3.connect(snapshot)) as db:
+        db.executescript(
+            "CREATE TABLE users(id INTEGER); INSERT INTO users VALUES (1);"
+            "CREATE TABLE admin_operation_locks(job_id INTEGER); INSERT INTO admin_operation_locks VALUES (5);"
+            "CREATE TABLE admin_jobs(status TEXT, finished_at TEXT, message TEXT);"
+            "INSERT INTO admin_jobs(status) VALUES ('running'), ('completed');"
+        )
+    with closing(sqlite3.connect(live)) as db:
+        db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE users(id INTEGER); INSERT INTO users VALUES (2);")
+        with pytest.raises(RuntimeError, match="integrity"):
+            backup_service._restore_database(tmp_path / "empty.db")
+        assert db.execute("SELECT id FROM users").fetchall() == [(2,)]
+        backup_service._restore_database(snapshot)
+        assert db.execute("SELECT id FROM users").fetchall() == [(1,)]
+        assert db.execute("SELECT * FROM admin_operation_locks").fetchall() == []
+        assert db.execute("SELECT status FROM admin_jobs ORDER BY rowid").fetchall() == [("failed",), ("completed",)]
+
+
+def test_failed_backup_does_not_leave_sqlite_temporary_files(tmp_path, monkeypatch):
+    import sqlite3
+
+    import backup_service
+    import storage_maintenance
+
+    monkeypatch.setattr(backup_service.ops, "BACKUP_ROOT", tmp_path)
+    with pytest.raises(sqlite3.OperationalError):
+        backup_service._write_sqlite_db_to_zip(None, tmp_path / "missing.db", "db")
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setattr(storage_maintenance.shutil, "disk_usage", lambda _: SimpleNamespace(free=100))
+    with pytest.raises(OSError, match="Low disk space"):
+        storage_maintenance.require_free_space(tmp_path)
+
+
+def test_monitor_connectivity_is_admin_only_and_handles_dns_failure(main_app, monkeypatch, db_session):
+    import httpx
+    from fastapi import FastAPI
+    from routers import admin
+
+    app = FastAPI()
+    app.include_router(admin.router)
+    app.dependency_overrides[admin.get_db] = lambda: db_session
+    account = SimpleNamespace(is_admin=False)
+    monkeypatch.setattr(admin.auth, "get_current_user", lambda *_: account)
+    monkeypatch.setattr(admin, "_tunnel_state", lambda: "running · 2 restarts")
+
+    async def head(self, url):
+        assert url == "https://github.com/"
+        return httpx.Response(200)
+
+    async def fail_dns(*args):
+        raise OSError("no DNS")
+
+    async def check():
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fail_dns)
+        monkeypatch.setattr(httpx.AsyncClient, "head", head)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            assert (await client.get("/admin/api/system-connectivity")).status_code == 403
+            account.is_admin = True
+            response = await client.get("/admin/api/system-connectivity")
+            assert response.headers["cache-control"] == "private, no-store"
+            data = response.json()
+            assert data["dns"] == "Failed" and data["https"].endswith(" ms")
+            assert data["tunnel"] == "running · 2 restarts"
+
+    asyncio.run(check())

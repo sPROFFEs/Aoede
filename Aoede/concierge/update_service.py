@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -16,12 +17,14 @@ from urllib.parse import urlparse
 import database
 import httpx
 import ops_core as ops
+import storage_maintenance
 from aoede_config import normalize_update_repo_url
 from build_info_service import _get_revision_since_version_bump, get_build_info
 from job_service import (
     acquire_lock,
     create_admin_job,
     get_active_operation_lock,
+    last_job_activity,
     release_lock,
     update_admin_job_progress,
 )
@@ -45,7 +48,7 @@ def get_internal_updater_token():
 
 def _restart_updater_container() -> None:
     result = ops._run_compose_command(
-        ["up", "-d", "--build", "--no-deps", "updater"],
+        ["up", "-d", "--build", "--force-recreate", "--no-deps", "updater"],
         check=False,
         timeout_seconds=COMPOSE_UPDATE_TIMEOUT_SECONDS,
     )
@@ -54,7 +57,7 @@ def _restart_updater_container() -> None:
         raise RuntimeError(error)
 
 
-def refresh_stale_updater_runtime() -> bool:
+def refresh_stale_updater_runtime() -> bool | None:
     """Restart an updater that predates the current bind-mounted source.
 
     The updater deliberately stays alive while Compose recreates Concierge so
@@ -75,14 +78,22 @@ def refresh_stale_updater_runtime() -> bool:
         source_current = False
     if generation >= UPDATER_RUNTIME_GENERATION and source_current:
         return False
-    _restart_updater_container()
-    return True
+    # A slow update can still be active when the handoff timer expires.
+    with database.SessionLocal() as db:
+        if not acquire_lock(db, None):
+            return None
+        try:
+            _restart_updater_container()
+            return True
+        finally:
+            release_lock(db, None)
 
 
 async def updater_runtime_handoff_scheduler() -> None:
     await asyncio.sleep(UPDATER_HANDOFF_DELAY_SECONDS)
     try:
-        restarted = await asyncio.to_thread(refresh_stale_updater_runtime)
+        while (restarted := await asyncio.to_thread(refresh_stale_updater_runtime)) is None:
+            await asyncio.sleep(60)
         if restarted:
             print("Restarted stale updater runtime after source upgrade", flush=True)
     except Exception as exc:
@@ -555,8 +566,27 @@ def _strict_worker_mode_enabled() -> bool:
         db.close()
 
 
-def _run_post_update_health_check(downloader_required: bool | None = None):
-    urls = ["http://concierge:8000/login", "http://nginx/login"]
+def _running_container_ids(services):
+    names = {"concierge": "concierge", "downloader": "aoede_downloader", "nginx": "aoede_nginx"}
+    result = ops._run_docker_command(
+        ["ps", "--no-trunc", "--format", "{{.Names}} {{.ID}}"], check=True, timeout_seconds=20
+    )
+    running = dict(line.split() for line in result.stdout.splitlines() if line.strip())
+    return {service: running.get(names[service]) for service in services}
+
+
+def _worker_pin():
+    requirements = ops.COMPOSE_PROJECT_ROOT / "downloader-worker" / "requirements.txt"
+    match = re.search(r"^yt-dlp(?:\[[^]]+\])?==([0-9.]+)", requirements.read_text(), re.M)
+    return match[1] if match else None
+
+
+def _run_post_update_health_check(
+    downloader_required: bool | None = None, expected_ytdlp: str | None = None, verify_nginx=False
+):
+    backend = "http://concierge:8000/login"
+    urls = ["http://nginx/login"] if verify_nginx else [backend, "http://nginx/login"]
+    host = ops.settings.DOMAIN or "localhost"
     downloader_url = "http://downloader:8081/health"
     if downloader_required is None:
         downloader_required = _strict_worker_mode_enabled()
@@ -567,21 +597,44 @@ def _run_post_update_health_check(downloader_required: bool | None = None):
     while ops.utcnow().timestamp() < deadline:
         for url in urls:
             try:
-                response = httpx.get(url, timeout=5.0, follow_redirects=True)
-                if response.status_code < 500:
+                # Docker service aliases are not necessarily in ALLOWED_HOSTS.
+                response = httpx.get(url, headers={"Host": host}, timeout=5.0, follow_redirects=False)
+                # The domain template redirects HTTP to HTTPS. Check the backend
+                # directly instead of following a public URL from the updater.
+                if (
+                    verify_nginx
+                    and response.status_code == 301
+                    and response.headers.get("location") == f"https://{host}/login"
+                ):
+                    url = backend
+                    response = httpx.get(url, headers={"Host": host}, timeout=5.0, follow_redirects=False)
+                if response.status_code == 200:
                     worker_status = {"url": downloader_url, "available": False, "required": downloader_required}
                     try:
                         worker_response = httpx.get(downloader_url, timeout=5.0, follow_redirects=True)
                         worker_status = {
                             "url": downloader_url,
-                            "available": worker_response.status_code < 500,
+                            "available": worker_response.status_code == 200,
                             "status_code": worker_response.status_code,
                             "required": downloader_required,
                         }
+                        if expected_ytdlp and worker_status["available"]:
+                            actual = worker_response.json()["versions"]["yt-dlp"]
+                            worker_status["yt-dlp"] = actual
+                            if actual != expected_ytdlp:
+                                return {
+                                    "ok": False,
+                                    "error": f"Downloader reports yt-dlp {actual}, expected {expected_ytdlp}",
+                                }
                     except Exception as exc:
+                        worker_status["available"] = False
                         worker_status["error"] = str(exc)
-                    if downloader_required and not worker_status["available"]:
-                        last_error = "downloader worker is unavailable while worker-only mode is enabled"
+                    if (downloader_required or expected_ytdlp) and not worker_status["available"]:
+                        last_error = (
+                            "downloader worker is unavailable while worker-only mode is enabled"
+                            if downloader_required
+                            else "Could not verify the updated downloader version"
+                        )
                         continue
                     return {
                         "ok": True,
@@ -633,7 +686,7 @@ def _run_check_update_job(job_id: int, triggered_by: str | None):
         )
     finally:
         try:
-            release_lock(db)
+            release_lock(db, job_id)
         finally:
             db.close()
 
@@ -735,6 +788,7 @@ def _run_compose_update(
             phase = "recreate"
         update_admin_job_progress(job_id, message=message, phase=phase, progress=progress, status="running")
 
+    before_ids = _running_container_ids(services)
     completed = ops._run_compose_command(
         compose_args,
         check=False,
@@ -762,31 +816,25 @@ def _run_compose_update(
                 compose_error = (completed.stderr or completed.stdout or "docker compose up failed").strip()
 
         if completed.returncode == 124:
-            update_admin_job_progress(
-                job_id,
-                message="Compose update timed out. Verifying service health before failing",
-                phase="health",
-                progress=90,
-                status="running",
-            )
-            health_result = _run_post_update_health_check()
-            if health_result.get("ok"):
-                update_admin_job_progress(
-                    job_id,
-                    message="Compose command timed out, but services are healthy",
-                    phase="cleanup",
-                    progress=95,
-                    status="running",
-                )
-            else:
-                raise RuntimeError(compose_error)
-        elif completed.returncode != 0:
+            raise RuntimeError("Docker Compose timed out. Deployment not confirmed. Apply the update again.")
+        if completed.returncode != 0:
             raise RuntimeError(compose_error)
 
     update_admin_job_progress(
-        job_id, message="Services restarted. Waiting for health check", phase="health", progress=90, status="running"
+        job_id,
+        message="Checking replacement containers and service health",
+        phase="health",
+        progress=90,
+        status="running",
     )
-    health_result = _run_post_update_health_check()
+    health_result = _run_post_update_health_check(
+        expected_ytdlp=_worker_pin() if "downloader" in services else None,
+        verify_nginx="nginx" in services,
+    )
+    after_ids = _running_container_ids(services)
+    unchanged = [name for name in services if not after_ids[name] or before_ids[name] == after_ids[name]]
+    if unchanged:
+        raise RuntimeError(f"Replacement containers not running for {', '.join(unchanged)}. Retry the update.")
     if health_result.get("ok"):
         update_admin_job_progress(job_id, message="Health check passed", phase="cleanup", progress=95, status="running")
     else:
@@ -799,6 +847,8 @@ def _run_compose_update(
         )
         raise RuntimeError(f"health check failed: {health_result.get('error', 'unknown error')}")
 
+    if not rebuild_required:
+        return rebuild_required, health_result, normalized_changed_files, rebuild_targets
     update_admin_job_progress(job_id, message="Cleaning Docker cache", phase="cleanup", progress=97, status="running")
     try:
         image_prune = subprocess.run(
@@ -818,7 +868,7 @@ def _run_compose_update(
         )
     try:
         builder_prune = subprocess.run(
-            ["docker", "builder", "prune", "-f"],
+            ["docker", "builder", "prune", "-f", "--filter", "until=168h"],
             capture_output=True,
             text=True,
             check=False,
@@ -872,7 +922,8 @@ def _reclaim_zombie_admin_lock(db, threshold_seconds: int = ADMIN_LOCK_ZOMBIE_SE
         return None
     # acquired_at is timezone-aware (server_default=func.now()); coerce to UTC.
     acquired = lock.acquired_at if lock.acquired_at.tzinfo else lock.acquired_at.replace(tzinfo=timezone.utc)
-    age_seconds = (datetime.now(timezone.utc) - acquired).total_seconds()
+    last_activity = max(acquired, last_job_activity(held_job) or acquired)
+    age_seconds = (datetime.now(timezone.utc) - last_activity).total_seconds()
     if age_seconds < threshold_seconds:
         return None
 
@@ -883,7 +934,7 @@ def _reclaim_zombie_admin_lock(db, threshold_seconds: int = ADMIN_LOCK_ZOMBIE_SE
         f"(threshold {threshold_seconds}s). Original job did not finish cleanly."
     )
     db.commit()
-    release_lock(db)
+    release_lock(db, held_job.id)
     cleared_index = _clear_git_index_lock()
     return {
         "reclaimed_job_id": held_job.id,
@@ -1026,6 +1077,7 @@ def run_apply_update_job_from_updater(job_id: int, triggered_by: str | None):
             job_id, message="Creating pre-update backup", status="running", phase="backup", progress=25
         )
         ops.ensure_runtime_dirs()
+        storage_maintenance.require_free_space(ops.BACKUP_ROOT)
         manifest = _build_backup_manifest(triggered_by, "pre-update")
         with tempfile.NamedTemporaryFile(delete=False, suffix=".zip", dir=ops.BACKUP_ROOT) as tmp:
             temp_path = Path(tmp.name)
@@ -1114,7 +1166,7 @@ def run_apply_update_job_from_updater(job_id: int, triggered_by: str | None):
         if temp_path and temp_path.exists():
             temp_path.unlink(missing_ok=True)
         try:
-            release_lock(db)
+            release_lock(db, job_id)
         finally:
             db.close()
 
@@ -1160,9 +1212,11 @@ def queue_apply_update(triggered_by: str | None):
 
 
 def run_silent_update_refresh():
+    acquired = False
     db = database.SessionLocal()
     try:
-        if not acquire_lock(db, None):
+        acquired = acquire_lock(db, None)
+        if not acquired:
             return False
         payload = asyncio.run(_get_update_check_payload())
         save_update_state(db, payload)
@@ -1171,7 +1225,8 @@ def run_silent_update_refresh():
         return False
     finally:
         try:
-            release_lock(db)
+            if acquired:
+                release_lock(db, None)
         except Exception:
             pass
         db.close()

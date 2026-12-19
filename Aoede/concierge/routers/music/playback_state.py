@@ -5,6 +5,7 @@ Persistent playback queue state per user.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 import database
@@ -24,6 +25,7 @@ MAX_TRACK_PAYLOAD_CHARS = 4000
 class PlaybackQueueStateRequest(BaseModel):
     manual_queue: list[dict[str, Any]] = Field(default_factory=list)
     context_queue: list[dict[str, Any]] = Field(default_factory=list)
+    original_matches_context: bool = False
     original_context_queue: list[dict[str, Any]] = Field(default_factory=list)
     current_track: dict[str, Any] | None = None
     current_view_name: str | None = None
@@ -132,7 +134,7 @@ def _serialize_state(row: database.PlaybackQueueState | None):
 
 
 @router.get("/api/playback/queue-state")
-async def get_playback_queue_state(request: Request, db: Session = Depends(get_db)):
+def get_playback_queue_state(request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -142,9 +144,7 @@ async def get_playback_queue_state(request: Request, db: Session = Depends(get_d
 
 
 @router.put("/api/playback/queue-state")
-async def save_playback_queue_state(
-    payload: PlaybackQueueStateRequest, request: Request, db: Session = Depends(get_db)
-):
+def save_playback_queue_state(payload: PlaybackQueueStateRequest, request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -160,7 +160,11 @@ async def save_playback_queue_state(
     row = existing or database.PlaybackQueueState(user_id=user.id)
     row.manual_queue_json = json.dumps(_trim_queue(payload.manual_queue), ensure_ascii=False)
     row.context_queue_json = json.dumps(_trim_queue(payload.context_queue), ensure_ascii=False)
-    row.original_context_queue_json = json.dumps(_trim_queue(payload.original_context_queue), ensure_ascii=False)
+    row.original_context_queue_json = (
+        row.context_queue_json
+        if payload.original_matches_context or payload.original_context_queue == payload.context_queue
+        else json.dumps(_trim_queue(payload.original_context_queue), ensure_ascii=False)
+    )
     row.current_track_json = json.dumps(_trim_track_payload(payload.current_track), ensure_ascii=False)
     row.current_view_name = (payload.current_view_name or "")[:120] or None
     row.current_view_param_json = json.dumps(payload.current_view_param, ensure_ascii=False)
@@ -177,13 +181,47 @@ async def save_playback_queue_state(
 
     if not existing:
         db.add(row)
+    # SQLite's default timestamp has only second precision. A delayed progress
+    # write must not overwrite a newer queue, including two saves in one second.
+    stamp = datetime.now(timezone.utc).replace(tzinfo=None)
+    row.updated_at = stamp
     db.commit()
-    db.refresh(row)
-    return JSONResponse({"status": "saved", "updated_at": _isoformat(row.updated_at)})
+    return JSONResponse({"status": "saved", "updated_at": stamp.isoformat(), "progress_sync": True})
+
+
+class PlaybackProgress(BaseModel):
+    updated_at: datetime
+    current_time: int = Field(ge=0, le=2**31 - 1)
+    was_playing: bool
+
+
+@router.post("/api/playback/queue-state/progress")
+def save_playback_progress(payload: PlaybackProgress, request: Request, db: Session = Depends(get_db)):
+    user = get_current_user_safe(db, request)
+    if not user:
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    stamp = datetime.now(timezone.utc).replace(tzinfo=None)
+    state = database.PlaybackQueueState
+    changed = (
+        db.query(state)
+        .filter(state.user_id == user.id, state.updated_at == payload.updated_at)
+        .update(
+            {
+                state.current_time: payload.current_time,
+                state.was_playing: payload.was_playing,
+                state.updated_at: stamp,
+            },
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    if not changed:
+        return JSONResponse({"error": "Queue has changed"}, status_code=409)
+    return JSONResponse({"status": "saved", "updated_at": stamp.isoformat(), "progress_sync": True})
 
 
 @router.delete("/api/playback/queue-state")
-async def clear_playback_queue_state(request: Request, db: Session = Depends(get_db)):
+def clear_playback_queue_state(request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -200,7 +238,7 @@ class VolumeRequest(BaseModel):
 
 
 @router.get("/api/playback/volume")
-async def get_playback_volume(request: Request, db: Session = Depends(get_db)):
+def get_playback_volume(request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -210,7 +248,7 @@ async def get_playback_volume(request: Request, db: Session = Depends(get_db)):
 
 
 @router.put("/api/playback/volume")
-async def save_playback_volume(payload: VolumeRequest, request: Request, db: Session = Depends(get_db)):
+def save_playback_volume(payload: VolumeRequest, request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)

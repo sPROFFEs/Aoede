@@ -9,11 +9,13 @@ import sqlite3
 import subprocess
 import tempfile
 import zipfile
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import database
 import ops_core as ops
+import storage_maintenance
 from build_info_service import format_bytes, format_datetime_for_display, get_build_info
 from job_service import acquire_lock, create_admin_job, release_lock, update_admin_job
 from personalization_service import MIX_CACHE_NAME, USER_ACTIVITY_DB_NAME
@@ -235,38 +237,21 @@ def _normalize_backup_permissions() -> None:
 
 
 def _write_sqlite_db_to_zip(zf: zipfile.ZipFile, source_path: Path, arcname: str) -> None:
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".db", dir=ops.BACKUP_ROOT) as tmp_db:
-        temp_db_path = Path(tmp_db.name)
-
-    src = sqlite3.connect(str(source_path))
-    dst = sqlite3.connect(str(temp_db_path))
-    try:
-        src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
-
-    try:
-        zf.write(temp_db_path, arcname=arcname)
-    finally:
-        temp_db_path.unlink(missing_ok=True)
+    # Keep one consistent SQLite snapshot at a time, even on failed writes.
+    with tempfile.NamedTemporaryFile(suffix=".db", dir=ops.BACKUP_ROOT) as tmp:
+        with (
+            closing(sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True)) as src,
+            closing(sqlite3.connect(tmp.name)) as dst,
+        ):
+            src.backup(dst)
+        zf.write(tmp.name, arcname=arcname)
 
 
 def _write_backup_zip(target_path: Path, manifest: dict):
     ops.ensure_runtime_dirs()
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".db", dir=ops.BACKUP_ROOT) as tmp_db:
-        temp_db_path = Path(tmp_db.name)
-
+    storage_maintenance.require_free_space(ops.BACKUP_ROOT, 2 * Path(ops.DB_FILE_PATH).stat().st_size + 64 * 1024**2)
     with zipfile.ZipFile(target_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        src = sqlite3.connect(ops.DB_FILE_PATH)
-        dst = sqlite3.connect(str(temp_db_path))
-        try:
-            src.backup(dst)
-        finally:
-            dst.close()
-            src.close()
-
-        zf.write(temp_db_path, arcname="concierge.db")
+        _write_sqlite_db_to_zip(zf, Path(ops.DB_FILE_PATH), "concierge.db")
         if os.path.exists(ops.ENV_FILE_PATH):
             zf.write(ops.ENV_FILE_PATH, arcname=".env")
         users_root = Path("/saas-data/users")
@@ -290,12 +275,9 @@ def _write_backup_zip(target_path: Path, manifest: dict):
             _write_sqlite_db_to_zip(zf, wrapped_summary_path, arcname=f"cache/{WRAPPED_SUMMARY_DB_NAME}")
         zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
 
-    try:
-        with zipfile.ZipFile(target_path, "r") as zf:
-            if zf.testzip() is not None:
-                raise RuntimeError("Backup archive integrity check failed")
-    finally:
-        temp_db_path.unlink(missing_ok=True)
+    with zipfile.ZipFile(target_path, "r") as zf:
+        if zf.testzip() is not None:
+            raise RuntimeError("Backup archive integrity check failed")
     _set_backup_file_permissions(target_path)
 
 
@@ -346,9 +328,29 @@ def run_backup_job(job_id: int, triggered_by: str | None, mode: str = "manual"):
         if temp_path and temp_path.exists():
             temp_path.unlink(missing_ok=True)
         try:
-            release_lock(db)
+            release_lock(db, job_id)
         finally:
             db.close()
+
+
+def _restore_database(restored_db: Path):
+    # Only edit the extracted copy. The backup includes its own in-flight job.
+    with closing(sqlite3.connect(restored_db)) as snapshot:
+        tables = {row[0] for row in snapshot.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "users" not in tables or snapshot.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("Backup database integrity check failed")
+        if "admin_operation_locks" in tables:
+            snapshot.execute("DELETE FROM admin_operation_locks")
+        if "admin_jobs" in tables:
+            snapshot.execute(
+                "UPDATE admin_jobs SET status='failed', finished_at=CURRENT_TIMESTAMP, "
+                "message='Interrupted by backup restore' WHERE status IN ('queued', 'running')"
+            )
+        snapshot.commit()
+        # Restore through SQLite so live WAL pages cannot overwrite the restored data.
+        database.engine.dispose()
+        with closing(sqlite3.connect(ops.DB_FILE_PATH)) as target:
+            snapshot.backup(target)
 
 
 def run_restore_job(job_id: int, slot: str, triggered_by: str | None):
@@ -377,8 +379,8 @@ def run_restore_job(job_id: int, slot: str, triggered_by: str | None):
         if not restored_db.exists():
             raise RuntimeError("Backup archive does not contain concierge.db")
 
-        database.engine.dispose()
-        shutil.copy2(restored_db, ops.DB_FILE_PATH)
+        db.close()
+        _restore_database(restored_db)
         if restored_env.exists():
             shutil.copy2(restored_env, ops.ENV_FILE_PATH)
         if restored_users_root.exists():
@@ -407,7 +409,7 @@ def run_restore_job(job_id: int, slot: str, triggered_by: str | None):
         if extract_dir and extract_dir.exists():
             shutil.rmtree(extract_dir, ignore_errors=True)
         try:
-            release_lock(db)
+            release_lock(db, job_id)
         finally:
             db.close()
 

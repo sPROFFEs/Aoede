@@ -158,7 +158,10 @@ async def startup_event():
         # that was driving it died with the process; without this sweep
         # the row stays at status="processing" forever and the Downloads
         # Manager keeps showing it.
+        from job_service import recover_interrupted_updates
         from routers.music.downloads import mark_stuck_download_jobs_failed
+
+        recover_interrupted_updates(db)
 
         stuck = mark_stuck_download_jobs_failed(db)
         if stuck:
@@ -217,10 +220,7 @@ async def startup_event():
     else:
         logger.info("Startup loudness backfill disabled; use the admin library scan when needed")
     asyncio.create_task(party_service.party_clock_scheduler())
-    # Append per-tick RAM stats to /workspace/ram_audit.log (= repo root
-    # on the host via the bind mount) so memory growth can be inspected
-    # after the box has been running for days without needing an
-    # interactive endpoint.
+    # Keep memory history on the writable data volume.
     asyncio.create_task(ram_audit.audit_scheduler())
 
     # Federation periodic loop (no-op when there are no enabled peers)
@@ -702,7 +702,7 @@ def help_page(request: Request, db: Session = Depends(get_db)):
     except HTTPException:
         return RedirectResponse("/login")
     # Pool Status
-    u_gb, l_gb, pct = manager.get_pool_status(db)
+    u_gb, l_gb, pct = manager.get_pool_status(db, cached_only=True)
 
     return templates.TemplateResponse(
         request,
@@ -713,6 +713,7 @@ def help_page(request: Request, db: Session = Depends(get_db)):
             "is_admin": user.is_admin,
             "pool": {"used": u_gb, "limit": l_gb, "percent": pct},
         },
+        background=BackgroundTask(manager.refresh_pool_status_cache),
     )
 
 

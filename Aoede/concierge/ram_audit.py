@@ -1,12 +1,7 @@
 """
 Periodic memory audit.
 
-Appends one CSV row per tick to /workspace/ram_audit.log so the host
-can read it at the repo root (the docker-compose mounts `..:/workspace`
-which lands at the Aoede repo root). The file is purely additive —
-it just grows over time — so you can `tail` / `awk` it after a week
-and see whether RSS climbed and *what* climbed alongside it.
-
+Appends one CSV row per tick to the writable data volume.
 Requires PYTHONTRACEMALLOC to be set in the container environment
 (docker-compose adds it alongside MALLOC_ARENA_MAX). Without it, the
 tracemalloc columns stay 0 and the report still gives RSS / VMS /
@@ -14,7 +9,7 @@ threads / FDs, which alone is enough to tell whether glibc malloc tuning
 is doing its job.
 
 Tuning knobs (all env, all optional):
-  RAM_AUDIT_PATH              — output file path (default /workspace/ram_audit.log)
+  RAM_AUDIT_PATH              — output file path (default /saas-data/ram_audit.log)
   RAM_AUDIT_INTERVAL_SECONDS  — tick interval (default 1800 = 30 min)
   RAM_AUDIT_TOP_N             — how many top allocators to record (default 10)
 """
@@ -32,8 +27,8 @@ logger = logging.getLogger(__name__)
 # to find. But host bind mounts can be unwritable under userns-remap or
 # restrictive host ACLs, so we fall back to /saas-data (always RW, the
 # app already writes there) — host-visible at /opt/saas-data.
-AUDIT_PATH_PRIMARY = os.getenv("RAM_AUDIT_PATH", "/workspace/ram_audit.log")
-AUDIT_PATH_FALLBACK = os.getenv("RAM_AUDIT_PATH_FALLBACK", "/saas-data/ram_audit.log")
+AUDIT_PATH_PRIMARY = os.getenv("RAM_AUDIT_PATH", "/saas-data/ram_audit.log")
+AUDIT_PATH_FALLBACK = os.getenv("RAM_AUDIT_PATH_FALLBACK", "/workspace/ram_audit.log")
 AUDIT_INTERVAL_SECONDS = int(os.getenv("RAM_AUDIT_INTERVAL_SECONDS", "1800"))
 AUDIT_TOP_N = int(os.getenv("RAM_AUDIT_TOP_N", "10"))
 
@@ -143,6 +138,15 @@ def _resolve_audit_path() -> str | None:
     return None
 
 
+def _append_snapshot(path: str, started: float):
+    if os.path.isfile(path) and os.path.getsize(path) >= 5 * 1024**2:
+        os.replace(path, path + ".1")
+        if not _try_initialize(path):
+            return
+    with open(path, "a") as f:
+        f.write(_snapshot_row(started))
+
+
 async def audit_scheduler() -> None:
     global _active_audit_path
     start_time = time.time()
@@ -163,9 +167,7 @@ async def audit_scheduler() -> None:
     while True:
         if _active_audit_path:
             try:
-                row = _snapshot_row(start_time)
-                with open(_active_audit_path, "a") as f:
-                    f.write(row)
+                await asyncio.to_thread(_append_snapshot, _active_audit_path, start_time)
             except Exception as exc:
                 logger.warning("ram_audit tick failed: %s", exc)
         await asyncio.sleep(AUDIT_INTERVAL_SECONDS)

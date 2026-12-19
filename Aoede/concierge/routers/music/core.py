@@ -17,6 +17,7 @@ from http_client import public_http_client as http_client
 from PIL import Image
 from shared_templates import templates
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
 router = APIRouter()
 
@@ -145,7 +146,7 @@ def downloads_page(request: Request, db: Session = Depends(get_db)):
     playlists = db.query(database.Playlist).filter(database.Playlist.owner_id == user.id).all()
 
     # Global Quota
-    u_gb, l_gb, pct = manager.get_pool_status(db)
+    u_gb, l_gb, pct = manager.get_pool_status(db, cached_only=True)
 
     return templates.TemplateResponse(
         request,
@@ -156,6 +157,7 @@ def downloads_page(request: Request, db: Session = Depends(get_db)):
             "playlists": playlists,
             "pool": {"used": u_gb, "limit": l_gb, "percent": pct},
         },
+        background=BackgroundTask(manager.refresh_pool_status_cache),
     )
 
 
@@ -167,12 +169,13 @@ def library_page(request: Request, db: Session = Depends(get_db)):
         return RedirectResponse("/login")
 
     # Global Quota
-    u_gb, l_gb, pct = manager.get_pool_status(db)
+    u_gb, l_gb, pct = manager.get_pool_status(db, cached_only=True)
 
     return templates.TemplateResponse(
         request,
         "library.html",
         {"request": request, "username": user.username, "pool": {"used": u_gb, "limit": l_gb, "percent": pct}},
+        background=BackgroundTask(manager.refresh_pool_status_cache),
     )
 
 
@@ -187,7 +190,7 @@ def search_page(request: Request, db: Session = Depends(get_db)):
     playlists = db.query(database.Playlist).filter(database.Playlist.owner_id == user.id).all()
 
     # Pool Status
-    u_gb, l_gb, pct = manager.get_pool_status(db)
+    u_gb, l_gb, pct = manager.get_pool_status(db, cached_only=True)
 
     return templates.TemplateResponse(
         request,
@@ -198,4 +201,5 @@ def search_page(request: Request, db: Session = Depends(get_db)):
             "playlists": playlists,
             "pool": {"used": u_gb, "limit": l_gb, "percent": pct},
         },
+        background=BackgroundTask(manager.refresh_pool_status_cache),
     )

@@ -311,14 +311,22 @@ object NativeTrack {
     private val deviceFields =
         setOf("offline_artwork", "offline_sha256", "offline_size", "_native_record_id")
 
-    fun portable(t: JSONObject): JSONObject =
-        JSONObject(
-            JSONObject(
-                    t,
-                    t.keys().asSequence().filterNot { it in deviceFields }.toList().toTypedArray(),
-                )
-                .toString()
-        )
+    fun portable(t: JSONObject): JSONObject {
+        val copy = JSONObject()
+        for (key in t.keys()) {
+            if (key in deviceFields) continue
+            val value = t.get(key)
+            copy.put(
+                key,
+                when (value) {
+                    is JSONObject -> JSONObject(value.toString())
+                    is JSONArray -> JSONArray(value.toString())
+                    else -> value
+                },
+            )
+        }
+        return copy
+    }
 
     fun localId(t: JSONObject): Long =
         if (t.optInt("fed_instance_id") > 0 || t.optBoolean("is_federated")) 0

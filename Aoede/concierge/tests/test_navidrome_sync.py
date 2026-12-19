@@ -83,3 +83,28 @@ def test_container_address_cache_follows_docker_after_recreation(monkeypatch):
     assert manager.get_or_spawn_container("listener") == "172.20.0.12"
     assert manager.get_or_spawn_container("listener") == "172.20.0.12"
     probe.assert_called_once_with("172.20.0.12", 4533)
+
+
+def test_stopped_root_navidrome_is_replaced_using_the_same_data(monkeypatch):
+    manager = favorites.manager
+    container = MagicMock(status="exited")
+    path = f"{manager.settings.HOST_DATA_ROOT}/users/listener/data"
+    container.attrs = {
+        "Config": {"User": ""},
+        "Mounts": [{"Type": "bind", "Destination": "/data", "Source": path, "RW": True}],
+    }
+    client = MagicMock()
+    client.containers.get.return_value = container
+    client.containers.run.return_value.attrs = {
+        "NetworkSettings": {"Networks": {"aoede-global": {"IPAddress": "172.20.0.12"}}}
+    }
+    monkeypatch.setattr(manager, "client", client)
+    monkeypatch.setattr(manager, "ip_cache", {})
+    monkeypatch.setattr(manager, "wait_for_port", lambda *_: True)
+    assert manager.get_or_spawn_container("listener") == "172.20.0.12"
+    container.remove.assert_called_once_with()
+    container.start.assert_not_called()
+    opts = client.containers.run.call_args.kwargs
+    assert opts["user"] == "1000:1000"
+    assert opts["volumes"][path] == {"bind": "/data", "mode": "rw"}
+    assert opts["cap_drop"] == ["ALL"]

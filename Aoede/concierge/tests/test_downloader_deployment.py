@@ -375,6 +375,8 @@ def test_retry_deploys_pending_runtime_when_git_is_current(db_session, monkeypat
     monkeypatch.setattr(backup_service, "_upsert_backup_artifact", lambda *_, **__: None)
     monkeypatch.setattr(database.engine, "dispose", lambda: None)
     monkeypatch.setattr(update_service.ops, "cleanup_stale_recreate_containers", lambda _: [])
+    ids = iter([{"concierge": "before"}, {"concierge": "after"}])
+    monkeypatch.setattr(update_service, "_running_container_ids", lambda _: next(ids))
     monkeypatch.setattr(update_service, "_run_post_update_health_check", lambda **_: {"ok": True})
 
     def compose(args, **_):
@@ -445,7 +447,7 @@ def test_worker_only_update_health_requires_downloader(monkeypatch):
     assert "worker-only mode" in result["error"]
 
 
-def test_stale_updater_runtime_is_restarted_once(monkeypatch):
+def test_stale_updater_runtime_is_restarted_once(monkeypatch, db_session):
     class Response:
         def raise_for_status(self):
             return None
@@ -456,8 +458,14 @@ def test_stale_updater_runtime_is_restarted_once(monkeypatch):
     restarted = []
     monkeypatch.setattr(update_service.httpx, "get", lambda *_args, **_kwargs: Response())
     monkeypatch.setattr(update_service, "_restart_updater_container", lambda: restarted.append(True))
+    monkeypatch.setattr(database, "SessionLocal", lambda: db_session)
 
+    assert update_service.acquire_lock(db_session, None)
+    assert update_service.refresh_stale_updater_runtime() is None
+    assert not restarted
+    update_service.release_lock(db_session, None)
     assert update_service.refresh_stale_updater_runtime() is True
+    assert update_service.get_active_operation_lock(db_session) is None
     assert restarted == [True]
 
 
@@ -481,3 +489,67 @@ def test_current_updater_runtime_is_not_rebuilt(monkeypatch):
     )
 
     assert update_service.refresh_stale_updater_runtime() is False
+
+
+@pytest.mark.parametrize("exit_code,reason", [(124, "timed out"), (0, "Replacement containers")])
+def test_old_healthy_runtime_cannot_complete_deployment(monkeypatch, exit_code, reason):
+    monkeypatch.setattr(update_service, "update_admin_job_progress", lambda *a, **k: None)
+    monkeypatch.setattr(update_service.ops, "cleanup_stale_recreate_containers", lambda _: [])
+    monkeypatch.setattr(update_service, "_running_container_ids", lambda _: {"concierge": "old"})
+    monkeypatch.setattr(update_service, "_run_post_update_health_check", lambda **k: {"ok": True})
+    monkeypatch.setattr(
+        update_service.ops, "_run_compose_command", lambda *a, **k: subprocess.CompletedProcess([], exit_code)
+    )
+    with pytest.raises(RuntimeError, match=reason):
+        update_service._run_compose_update(1, ["Aoede/concierge/manager.py"])
+
+
+def test_update_verifies_worker_package(monkeypatch):
+    monkeypatch.setattr(update_service.ops, "COMPOSE_PROJECT_ROOT", PROJECT_ROOT)
+    pin = update_service._worker_pin()
+    assert pin
+
+    class Worker:
+        status_code = 200
+        version = "old"
+
+        def json(self):
+            return {"versions": {"yt-dlp": self.version}}
+
+    def get(url, **options):
+        if url.endswith("/login"):
+            assert options["headers"]["Host"] == "music.example"
+        if url == "http://nginx/login":
+            return update_service.httpx.Response(301, headers={"Location": "https://music.example/login"})
+        return Worker()
+
+    monkeypatch.setattr(update_service.ops.settings, "DOMAIN", "music.example")
+    monkeypatch.setattr(update_service.httpx, "get", get)
+    assert not update_service._run_post_update_health_check(True, pin)["ok"]
+    Worker.version = pin
+    assert update_service._run_post_update_health_check(True, pin)["ok"]
+    result = update_service._run_post_update_health_check(True, pin, verify_nginx=True)
+    assert result["ok"] and result["url"] == "http://concierge:8000/login"
+
+
+def test_recovery_preserves_live_lock_and_newer_heartbeat(db_session):
+    from datetime import timedelta
+
+    import job_service as jobs
+
+    old = jobs.utcnow() - timedelta(days=1)
+    abandoned, live, active = [
+        database.AdminJob(job_type="apply_update", status="running", started_at=old, details_json=raw)
+        for raw in ("{}", "{}", json.dumps({"last_heartbeat_at": jobs.utcnow().isoformat()}))
+    ]
+    db_session.add_all([abandoned, live, active])
+    db_session.commit()
+    assert jobs.acquire_lock(db_session, live.id)
+    assert not jobs.acquire_lock(db_session, abandoned.id)
+    jobs.release_lock(db_session, abandoned.id)
+    assert jobs.get_active_operation_lock(db_session)["job_id"] == live.id
+    jobs.recover_interrupted_updates(db_session)
+    assert abandoned.status == "failed"
+    assert live.status == active.status == "running"
+    jobs.release_lock(db_session, live.id)
+    assert jobs.get_active_operation_lock(db_session) is None

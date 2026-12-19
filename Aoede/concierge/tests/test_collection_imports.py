@@ -24,6 +24,7 @@ def importer(db_session, monkeypatch, tmp_path):
     monkeypatch.setattr(downloads, "get_current_user_safe", lambda *_: user)
     monkeypatch.setattr(playlists, "get_current_user_safe", lambda *_: user)
     monkeypatch.setattr(downloads.manager, "get_pool_status", lambda *_: (0, 100, 0))
+    monkeypatch.setattr(downloader_service.storage_maintenance, "require_free_space", lambda _: None)
     monkeypatch.setattr(collections.metadata_cache, "CACHE_DB_PATH", str(tmp_path / "cache.db"))
     return user, Request({"type": "http", "headers": []}), BackgroundTasks()
 
@@ -967,3 +968,19 @@ def test_playlist_detail_loads_large_track_lists_in_bulk(db_session, importer):
     assert [track["title"] for track in detail["tracks"]] == [f"Track {i}" for i in range(120)]
     assert detail["thumbnail"] == f"/api/cover/{first_track_id}"
     assert detail["is_editable"] and len(statements) <= 5
+
+
+def test_low_space_fails_before_contacting_provider(db_session, importer, monkeypatch):
+    user, _, _ = importer
+    job = database.DownloadJob(user_id=user.id, input_url="https://youtu.be/abcdefghijk")
+    db_session.add(job)
+    db_session.commit()
+    manager = downloader_service.DownloadManager(db_session, user.id)
+    monkeypatch.setattr(
+        downloader_service.storage_maintenance, "require_free_space", MagicMock(side_effect=OSError("Low disk space"))
+    )
+    provider = MagicMock()
+    monkeypatch.setattr(manager, "_download_source", provider)
+    manager._process_download_sync(job.id)
+    assert job.status == "failed" and job.error_type == "storage_limit"
+    provider.assert_not_called()
