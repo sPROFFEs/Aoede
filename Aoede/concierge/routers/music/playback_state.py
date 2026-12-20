@@ -5,12 +5,17 @@ Persistent playback queue state per user.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
+from uuid import UUID
 
 import database
-from fastapi import APIRouter, Depends, Request
+import library_service
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
+from limiter import limiter
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
@@ -193,6 +198,14 @@ def save_playback_queue_state(payload: PlaybackQueueStateRequest, request: Reque
     )
     if payload.volume is not None:
         values["volume"] = max(0.0, min(1.0, payload.volume))
+    # Legacy clients resend an identical snapshot every ten seconds in pause.
+    if not payload.was_playing and request and request.headers.get("user-agent", "").startswith("AoedeAndroid/"):
+        state = database.PlaybackQueueState
+        existing = db.query(state).filter_by(user_id=user.id).first()
+        if existing and all(getattr(existing, key) == value for key, value in values.items() if key != "updated_at"):
+            return JSONResponse(
+                {"status": "saved", "updated_at": _isoformat(existing.updated_at), "progress_sync": True}
+            )
     _save_fields(db, user.id, values)
     return JSONResponse({"status": "saved", "updated_at": _isoformat(stamp), "progress_sync": True})
 
@@ -281,3 +294,76 @@ def save_playback_volume(payload: VolumeRequest, request: Request, db: Session =
     # A volume change is independent of the queue revision used for progress.
     _save_fields(db, user.id, {"volume": volume})
     return JSONResponse({"status": "saved", "volume": volume})
+
+
+class DeviceState(BaseModel):
+    device: UUID
+    platform: Literal["Android", "Web"]
+    track: int = Field(default=0, ge=0, le=2**63 - 1)
+    position: int = Field(default=0, ge=0, le=2**31 - 1)
+    playing: bool = False
+    target: UUID | None = None
+    expected: int = 0
+    action: Literal["take", "play", "pause", "nexttrack", "previoustrack"] | None = None
+
+
+# Single-worker deployment. Sessions and commands expire rather than surviving a restart.
+_devices = {}
+_device_lock = threading.Lock()
+
+
+@router.post("/api/playback/devices")
+@limiter.limit("60/minute")
+def exchange_devices(payload: DeviceState, request: Request, db: Session = Depends(get_db)):
+    user = get_current_user_safe(db, request)
+    if not user:
+        raise HTTPException(401)
+    uid = user.id
+    now = time.monotonic()
+    response = {}
+    with _device_lock:
+        for key in [key for key, row in _devices.items() if now - row["seen"] > 18]:
+            del _devices[key]
+        key = uid, payload.device
+        peers = {dev: row for (owner, dev), row in _devices.items() if owner == uid and dev != payload.device}
+        if len(peers) >= 12 or (key not in _devices and len(_devices) >= 4096):
+            raise HTTPException(429)
+        if payload.action:
+            peer = peers.get(payload.target)
+            if not peer or payload.expected != peer["track"]:
+                raise HTTPException(409, "Device or track changed")
+            if payload.action == "take":
+                if not peer["track"]:
+                    raise HTTPException(409, "Select a library track")
+                response.update(
+                    position=peer["position"] + (int((now - peer["seen"]) * 1000) if peer["playing"] else 0),
+                    playing=peer["playing"],
+                )
+            else:
+                peer["command"] = (payload.action, now)
+        prev = _devices.get(key, {})
+        cmd, sent = prev.get("command", (None, 0))
+        if cmd and now - sent < 10 and prev.get("track") == payload.track:
+            response["command"] = cmd
+        _devices[key] = dict(
+            platform=payload.platform, track=payload.track, playing=payload.playing, position=payload.position, seen=now
+        )
+        peers = {dev: row.copy() for dev, row in peers.items()}
+    ids = {row["track"] for row in peers.values() if row["track"]}
+    songs = {t.id: t for t in db.query(database.Track).filter(database.Track.id.in_(ids))} if ids else {}
+    if payload.action == "take":
+        song = songs.get(payload.expected)
+        if not song:
+            raise HTTPException(404)
+        response["track"] = library_service.serialize_track(song)
+    response["devices"] = [
+        dict(
+            device=str(dev),
+            name=f"{row['platform']} · {str(dev)[:4]}",
+            track=row["track"],
+            playing=row["playing"],
+            title=(songs[row["track"]].title or "Track") if row["track"] in songs else "Idle",
+        )
+        for dev, row in peers.items()
+    ]
+    return JSONResponse(response, headers={"Cache-Control": "private, no-store"})

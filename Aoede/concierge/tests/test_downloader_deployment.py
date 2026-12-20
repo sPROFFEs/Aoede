@@ -581,3 +581,30 @@ def test_update_aborts_on_moved_branch_or_failed_diff(monkeypatch):
         update_service._fetch_update_changes("b" * 40)
     with pytest.raises(RuntimeError, match="identify changed services"):
         update_service._fetch_update_changes("a" * 40)
+
+
+def test_standalone_compose_resolves_mounts_via_sdk(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    import docker
+
+    ops = update_service.ops
+    client = MagicMock()
+    client.containers.get.return_value.attrs = {
+        "Mounts": [{"Source": "/srv/music", "Destination": "/workspace", "Type": "bind"}]
+    }
+    monkeypatch.setattr(docker, "from_env", lambda **_: client)
+    monkeypatch.setenv("SELF_CONTAINER_NAME", "concierge")
+    monkeypatch.setattr(ops.subprocess, "run", MagicMock(side_effect=FileNotFoundError))
+    assert ops._get_container_mount_source(Path("/workspace")) == Path("/srv/music")
+    client.close.assert_called_once()
+    config = tmp_path / "compose.yml"
+    config.touch()
+    monkeypatch.setattr(ops, "_build_host_bind_compose_file", lambda: config)
+    process = MagicMock(returncode=0)
+    process.communicate.return_value = ("", "")
+    process_factory = MagicMock(side_effect=[FileNotFoundError, process])
+    monkeypatch.setattr(ops.subprocess, "Popen", process_factory)
+    ops._run_compose_command(["up", "updater"])
+    command = process_factory.call_args.args[0]
+    assert command[:3] == ["docker-compose", "--project-directory", str(ops.COMPOSE_PROJECT_ROOT)]

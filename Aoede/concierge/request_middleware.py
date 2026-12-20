@@ -4,6 +4,7 @@ from contextvars import ContextVar
 from time import perf_counter
 from urllib.parse import urlsplit
 
+import runtime_metrics
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -83,6 +84,12 @@ class RequestContextMiddleware:
                 headers = MutableHeaders(scope=message)
                 elapsed_ms = (perf_counter() - started) * 1000
                 headers.append("Server-Timing", f"aoede;dur={elapsed_ms:.1f}")
+                runtime_metrics.observe(
+                    getattr(scope.get("route"), "path", "unmatched"),
+                    message["status"],
+                    elapsed_ms,
+                    request.headers.get("user-agent", ""),
+                )
                 if elapsed_ms >= 2000:
                     # Only the route template, never query strings, path values or headers.
                     route = getattr(scope.get("route"), "path", "unmatched")

@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -139,6 +140,25 @@ def _connect(username: str) -> sqlite3.Connection:
 
 
 def ensure_user_activity_db(username: str) -> Path:
+    path = get_user_activity_db_path(username)
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        _ensure_activity_schema.cache_clear()
+        path.touch(exist_ok=True)
+        stat = path.stat()
+    _ensure_activity_schema(username, path, stat.st_dev, stat.st_ino)
+    return path
+
+
+@lru_cache(maxsize=256)
+def _ensure_activity_schema(username, _path, _device, _inode):
+    # Recheck on file replacement, without retaining connections.
+    _initialize_activity(username)
+    _migrate_legacy_recent_cache(username)
+
+
+def _initialize_activity(username):
     conn = _connect(username)
     try:
         conn.executescript(
@@ -224,9 +244,6 @@ def ensure_user_activity_db(username: str) -> Path:
         conn.commit()
     finally:
         conn.close()
-
-    _migrate_legacy_recent_cache(username)
-    return get_user_activity_db_path(username)
 
 
 def _migrate_legacy_recent_cache(username: str) -> None:

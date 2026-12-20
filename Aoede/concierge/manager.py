@@ -94,6 +94,8 @@ def get_or_spawn_container(username: str) -> str:
                     for mount in container.attrs.get("Mounts", [])
                 )
             )
+            if container.status in {"dead", "removing", "restarting", "paused"}:
+                raise RuntimeError(f"Navidrome is {container.status}. Check the container in System Monitor.")
             if legacy:
                 container.remove()
                 container = None

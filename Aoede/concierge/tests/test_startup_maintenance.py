@@ -291,7 +291,7 @@ def test_monitor_connectivity_is_admin_only_and_handles_dns_failure(main_app, mo
         assert url == "https://github.com/"
         return httpx.Response(200)
 
-    async def fail_dns(*args):
+    async def fail_dns(*args, **kwargs):
         raise OSError("no DNS")
 
     async def check():
@@ -332,3 +332,60 @@ def test_queue_sync_and_volume_are_independent(db_session, monkeypatch):
     cleared = json.loads(playback.get_playback_queue_state(None, db_session).body)
     assert cleared["context_queue"] == [] and cleared["current_time"] == 0 and cleared["volume"] == 0.8
     assert playback.save_playback_progress(progress, None, db_session).status_code == 409
+
+
+def test_connect_is_account_scoped_and_commands_are_consumed_once(main_app, db_session, monkeypatch):
+    from uuid import uuid4
+
+    import httpx
+    from fastapi import FastAPI
+    from routers.music import playback_state as playback
+
+    app = FastAPI()
+    app.include_router(playback.router)
+    app.dependency_overrides[playback.get_db] = lambda: db_session
+    monkeypatch.setattr(playback, "_devices", {})
+    user = SimpleNamespace(id=1)
+    monkeypatch.setattr(playback, "get_current_user_safe", lambda *_: user if user.id else None)
+    db_session.add(database.Track(id=7, title="Example", filepath="private"))
+    db_session.commit()
+    a, b = str(uuid4()), str(uuid4())
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+
+            async def post(device, **kw):
+                return await client.post("/api/playback/devices", json=dict(device=device, platform="Web", **kw))
+
+            user.id = 0
+            assert (await post(a)).status_code == 401
+            user.id = 1
+            assert (await post(a, track=7, position=4000)).status_code == 200
+            user.id = 2
+            assert (await post(b)).json()["devices"] == []
+            assert (await post(b, target=a, action="pause", expected=7)).status_code == 409
+            user.id = 1
+            response = (await post(b, target=a, action="take", expected=7)).json()
+            assert response["position"] == 4000 and response["track"]["db_id"] == 7
+            assert "filepath" not in response["track"]
+            assert (await post(b, target=a, action="pause", expected=7)).status_code == 200
+            assert (await post(a, track=7)).json()["command"] == "pause"
+            assert "command" not in (await post(a, track=7)).json()
+            assert (await post(b, target=a, action="pause", expected=6)).status_code == 409
+
+    asyncio.run(check())
+
+
+def test_metrics_aggregate_without_raw_client_data(monkeypatch):
+    from collections import Counter, OrderedDict
+
+    import runtime_metrics
+
+    monkeypatch.setattr(runtime_metrics, "_clients", Counter())
+    monkeypatch.setattr(runtime_metrics, "_incidents", OrderedDict())
+    for _ in range(2):
+        runtime_metrics.observe("/example/{id}", 503, 2250, "Chrome/123.1 AoedeAndroid/1.2.19 private")
+    result = runtime_metrics.snapshot()
+    assert result["incidents"][0]["count"] == 2
+    assert result["clients"] == [("AoedeAndroid/1.2.19", 2)]
+    assert "private" not in repr(result)

@@ -47,7 +47,7 @@ export function initSystemMonitor(root = document) {
       const response = await fetch('/admin/api/system-connectivity', { signal: controller.signal, cache: 'no-store' });
       if (!response.ok) throw new Error();
       const data = await response.json();
-      networkResult.textContent = `Cloudflare DNS · ${data.dns} / GitHub HTTPS · ${data.https} / Tunnel container · ${data.tunnel}`;
+      networkResult.textContent = `Cloudflare DNS · ${data.dns} / GitHub HTTPS · ${data.https} / Tunnel · ${data.tunnel} / Updater · ${data.updater} / Navidrome · ${data.navidrome}`;
     } catch {
       networkResult.textContent = 'Check unavailable. Try again in a minute.';
     } finally {

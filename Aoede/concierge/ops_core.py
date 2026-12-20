@@ -207,15 +207,25 @@ def _get_container_mount_source(destination_path: Path):
             continue
         seen.add(inspect_target)
         try:
-            completed = subprocess.run(
-                ["docker", "inspect", "--format", "{{json .Mounts}}", inspect_target],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            if completed.returncode != 0:
-                continue
-            mounts = json.loads((completed.stdout or "").strip() or "[]")
+            try:
+                completed = subprocess.run(
+                    ["docker", "inspect", "--format", "{{json .Mounts}}", inspect_target],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                if completed.returncode != 0:
+                    continue
+                mounts = json.loads(completed.stdout or "[]")
+            except FileNotFoundError:
+                # Concierge can have standalone Compose and the SDK without the CLI.
+                from contextlib import closing
+
+                import docker
+
+                with closing(docker.from_env(timeout=5)) as client:
+                    mounts = client.containers.get(inspect_target).attrs["Mounts"]
             for mount in mounts:
                 dest = Path(mount.get("Destination") or "")
                 if dest == destination_path or dest.resolve() == destination_path.resolve():
@@ -331,10 +341,18 @@ def _run_compose_command(
             "Could not resolve host bind mounts from the current container; refusing an unsafe Compose recreate"
         )
     compose_file_arg = str(temp_compose_file) if temp_compose_file else "docker-compose.yaml"
-    commands_to_try = [
-        ["docker", "compose", "-f", compose_file_arg, "--env-file", COMPOSE_ENV_FILE, *args],
-        ["docker-compose", "-f", compose_file_arg, "--env-file", COMPOSE_ENV_FILE, *args],
+    # A read-only /workspace puts the temporary compose file in /tmp.
+    # Resolve relative builds and the default project name from the actual app.
+    options = [
+        "--project-directory",
+        str(COMPOSE_PROJECT_ROOT),
+        "-f",
+        compose_file_arg,
+        "--env-file",
+        COMPOSE_ENV_FILE,
+        *args,
     ]
+    commands_to_try = [["docker", "compose", *options], ["docker-compose", *options]]
     last_error = None
     try:
         for cmd in commands_to_try:

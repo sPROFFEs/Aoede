@@ -43,13 +43,13 @@ from network_security import PinnedAsyncTransport
 logger = logging.getLogger(__name__)
 
 
-HEALTH_INTERVAL_S = 60  # ping every 60s
+HEALTH_INTERVAL_S = 120
 SYNC_INTERVAL_S = 30 * 60  # full re-sync pass every 30 min (delta is cheap)
 SYNC_PAGE_SIZE = 100
 SYNC_PAGE_DELAY_S = 2.0  # courteous gap between pages
 SYNC_INSTANCE_DELAY_S = 5.0  # gap between peers in the same sweep
-HEALTHY_WINDOW_S = 60  # last_seen <60s = healthy
-DEGRADED_WINDOW_S = 15 * 60  # 60s..15min = degraded; >15min = offline
+HEALTHY_WINDOW_S = HEALTH_INTERVAL_S + 15
+DEGRADED_WINDOW_S = 15 * 60
 
 CONNECT_TIMEOUT_S = 5.0
 READ_TIMEOUT_S = 15.0
@@ -157,9 +157,13 @@ def status_is_playable(status: str) -> bool:
 # === HEALTH =================================================================
 
 
+peer_latency_ms: dict[int, int] = {}
+
+
 async def check_instance_health(db, instance: database.FederatedInstance) -> str:
     """Hit /api/federation/health on the peer. Updates `status`,
     `last_seen_at`, `last_error`. Returns the new status string."""
+    start = time.monotonic()
     url = instance.base_url.rstrip("/") + "/api/federation/health"
     try:
         async with _client(instance.api_token) as client:
@@ -174,8 +178,10 @@ async def check_instance_health(db, instance: database.FederatedInstance) -> str
     except Exception as e:
         instance.last_error = str(e)[:240]
         instance.status = compute_status(instance.last_seen_at)
+    peer_latency_ms[instance.id] = round((time.monotonic() - start) * 1000)
+    status = instance.status
     db.commit()
-    return instance.status
+    return status
 
 
 # === SYNC ===================================================================
@@ -364,6 +370,8 @@ async def _tick():
         # increment id (rare but possible after vacuum) would inherit
         # an old timestamp, suppressing the first sync of the new peer.
         valid_ids = {inst.id for inst in instances}
+        for stale_id in peer_latency_ms.keys() - valid_ids:
+            peer_latency_ms.pop(stale_id)
         for stale_id in list(_last_sync_run.keys() - valid_ids):
             _last_sync_run.pop(stale_id, None)
 

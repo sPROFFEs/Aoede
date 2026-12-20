@@ -15,6 +15,7 @@ import auth_browser
 import database
 import deletion_service
 import downloader_worker_client
+import federation_service
 import httpx
 import library_maintenance
 import loudness
@@ -23,6 +24,7 @@ import media_metadata
 import operations_service
 import path_security
 import psutil
+import runtime_metrics
 import security
 import storage_maintenance
 import track_identity
@@ -561,6 +563,17 @@ def system_monitor(request: Request, db: Session = Depends(get_db)):
             "backups": backup_state,
             "updates": update_state,
             "timezone_options": timezone_options,
+            "metrics": runtime_metrics.snapshot(),
+            "peers": [
+                dict(
+                    name=peer.name,
+                    status=peer.status,
+                    last=peer.last_seen_at,
+                    latency=federation_service.peer_latency_ms.get(peer.id),
+                    error=bool(peer.last_error),
+                )
+                for peer in db.query(database.FederatedInstance).filter_by(enabled=True)
+            ],
             "wrapped": wrapped_state,
             "wrapped_users": [row[0] for row in wrapped_users],
             "admin_jobs": recent_jobs,
@@ -788,15 +801,35 @@ async def system_connectivity(request: Request, admin: database.User = Depends(g
         try:
             if kind == "dns":
                 await asyncio.get_running_loop().getaddrinfo("region1.v2.argotunnel.com", 7844)
+            elif kind == "updater":
+                async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
+                    response = await client.get("http://updater:8090/health")
+                    response.raise_for_status()
+                    return "Current" if response.json().get("source_current") else "Reload pending"
             elif kind == "https":
                 async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
                     response = await client.head("https://github.com/")
                     if response.status_code >= 400:
                         return f"HTTP {response.status_code}"
+            elif kind == "navidrome":
+
+                def counts():
+                    rows = manager.client.containers.list(all=True, filters={"name": "navidrome-"}, sparse=True)
+                    counts = [
+                        row.attrs.get("State")
+                        for row in rows
+                        if any(n.lstrip("/").startswith("navidrome-") for n in row.attrs.get("Names", []))
+                    ]
+                    return f"{counts.count('running')} running · {counts.count('exited')} stopped · {len(counts) - counts.count('running') - counts.count('exited')} other"
+
+                try:
+                    return await asyncio.to_thread(counts)
+                except Exception:
+                    return "Unavailable"
             else:
                 return await asyncio.to_thread(_tunnel_state)
             return f"{round((time.monotonic() - start) * 1000)} ms"
-        except (OSError, httpx.HTTPError):
+        except (OSError, httpx.HTTPError, ValueError):
             return "Failed"
 
     async def bounded(kind):
@@ -805,7 +838,7 @@ async def system_connectivity(request: Request, admin: database.User = Depends(g
         except asyncio.TimeoutError:
             return "Timed out"
 
-    keys = ("dns", "https", "tunnel")
+    keys = ("dns", "https", "tunnel", "updater", "navidrome")
     results = await asyncio.gather(*(bounded(k) for k in keys))
     return JSONResponse(dict(zip(keys, results)), headers={"Cache-Control": "private, no-store"})
 

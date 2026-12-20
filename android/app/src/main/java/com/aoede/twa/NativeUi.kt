@@ -386,6 +386,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
     }
     private val mutations = mutableSetOf<String>()
     val tools by lazy { NativeTools(this) }
+    val devices by lazy { NativeDevices(this) }
 
     fun dp(value: Int) = (value * activity.resources.displayMetrics.density + .5f).toInt()
 
@@ -519,6 +520,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                 }
                 requestedPlayerMode = null
                 app.nativeSync.flush()
+                devices.start()
                 app.updater.check()
             } else if (error is NativeApi.Failure && error.code == 401) {
                 player.release()
@@ -2208,6 +2210,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
                     player.refreshPreferences()
                     home()
                     app.nativeSync.flush()
+                    devices.start()
                     app.updater.check()
                 } else login(failure.message ?: "Sign in failed")
             }
@@ -6813,6 +6816,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
     }
 
     fun close() {
+        devices.stop()
         history.clear()
         stopDiscoveryPreview()
         reload = null
@@ -6835,6 +6839,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
     }
 
     fun pause() {
+        devices.stop()
         foreground = false
         syncViceMotion()
         stopDiscoveryPreview()
@@ -6844,6 +6849,7 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
     }
 
     fun resume() {
+        if (!offline) devices.start()
         foreground = true
         syncViceMotion()
         root.removeCallbacks(uiProgressTicker)

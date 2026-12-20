@@ -222,6 +222,9 @@ async def startup_event():
     asyncio.create_task(party_service.party_clock_scheduler())
     # Keep memory history on the writable data volume.
     asyncio.create_task(ram_audit.audit_scheduler())
+    import runtime_metrics
+
+    app.state.metrics_task = asyncio.create_task(runtime_metrics.sample())
 
     # Federation periodic loop (no-op when there are no enabled peers)
     import federation_service
@@ -414,6 +417,8 @@ def get_db():
 
 @app.on_event("shutdown")
 async def shutdown_event():
+    if task := getattr(app.state, "metrics_task", None):
+        task.cancel()
     await asyncio.gather(
         proxy_client.aclose(),
         http_client.aclose(),

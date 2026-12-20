@@ -106,6 +106,7 @@ function initUserSettingsView(container) {
 let _prefsState = null;
 
 function initPlaybackPrefs(shell) {
+  window.initDeviceSettings?.();
   const RG_KEY = 'aoede.replaygain.enabled';
   const XF_KEY = 'aoede.crossfade.seconds';
   const ALLOWED_XF = [0, 2, 4, 6, 8];

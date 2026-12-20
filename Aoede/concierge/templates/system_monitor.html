@@ -32,12 +32,41 @@
 
     <nav class="settings-tabbar" role="tablist" aria-label="System tools">
         <button type="button" data-settings-tab="overview"><i data-lucide="activity"></i>Overview</button>
+        <button type="button" data-settings-tab="diagnostics">Diagnostics</button>
         <button type="button" data-settings-tab="statistics"><i data-lucide="chart-column"></i>Statistics</button>
         <button type="button" data-settings-tab="updates"><i data-lucide="refresh-cw"></i>Updates</button>
         <button type="button" data-settings-tab="backups"><i data-lucide="archive"></i>Backups</button>
         <button type="button" data-settings-tab="wrapped"><i data-lucide="sparkles"></i>Wrapped</button>
         <button type="button" data-settings-tab="jobs"><i data-lucide="list-checks"></i>Jobs</button>
     </nav>
+
+    {% if metrics %}
+    <section class="monitor-panel" data-settings-panel="diagnostics">
+        <h2>Server history</h2>
+        <p>Last {{ metrics.minutes }} minutes · One sample per minute, up to 24 h. Reload to refresh. Counters reset on restart.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px">
+        {% for chart in metrics.charts %}
+        <article class="monitor-card" style="min-width:0">
+            <strong>{{ chart.name }}</strong>
+            <p>{{ chart.latest if chart.latest is not none else 'Waiting for first sample' }} · Peak {{ chart.peak }}</p>
+            <svg aria-hidden="true" viewBox="0 -3 {{ chart.width }} 106" preserveAspectRatio="none" style="display:block;width:100%;height:84px;color:var(--monitor-green)">
+                <polyline vector-effect="non-scaling-stroke" stroke="currentColor" stroke-width="2" fill="none" points="{{ chart.points }}"/>
+            </svg>
+        </article>
+        {% endfor %}
+        </div>
+        <h2>Incidents</h2>
+        <p>HTTP errors and responses taking at least two seconds · Most recent first</p>
+        {% for item in metrics.incidents %}
+        <p style="overflow-wrap:anywhere">{{ item.last }} · {{ item.status }} · {{ item.route }} · {{ item.count }} events · Peak {{ item.peak }} ms</p>
+        {% else %}<p>No incidents recorded.</p>{% endfor %}
+        <h2>Clients · requests since startup</h2>
+        {% for client, count in metrics.clients %}<p>{{ client }} · {{ count }}</p>{% endfor %}
+        <h2>Federation</h2>
+        {% for peer in peers %}<p style="overflow-wrap:anywhere">{{ peer.name }} · {{ peer.status }} · {{ peer.latency if peer.latency is not none else '—' }} ms · Last seen {{ peer.last or 'never' }} UTC{% if peer.error %} · Last probe failed{% endif %}</p>
+        {% else %}<p>No enabled peers.</p>{% endfor %}
+    </section>
+    {% endif %}
 
     <section class="monitor-grid stats" data-settings-panel="overview">
         <article class="monitor-card">

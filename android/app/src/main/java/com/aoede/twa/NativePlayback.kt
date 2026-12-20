@@ -199,6 +199,7 @@ class NativePlayback(private val app: AoedeApp) {
     // A visible Wrapped story temporarily owns transport controls, never the personal queue.
     private var presentation: ((String, Long) -> Unit)? = null
     var party: NativeParty? = null
+    val canConnect get() = party == null && presentation == null
     val active
         get() = engine != null
 

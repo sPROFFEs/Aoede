@@ -373,6 +373,7 @@ class NativeTools(private val ui: NativeUi) {
             val playback = region("playback")
             val audio =
                 settingsPanel("Playback", "Adjust playback on this device.", "volume-2", playback)
+            ui.devices.settings(audio)
             ui.toggle(
                 "Loudness normalization",
                 prefs.getBoolean("native_replaygain", false),
@@ -2988,7 +2989,7 @@ class NativeTools(private val ui: NativeUi) {
                 api.execute({ api.request("/admin/api/system-connectivity") }) { result, _ ->
                     network.isEnabled = true
                     networkResult.text = if (result is JSONObject)
-                        "Cloudflare DNS · ${result.optString("dns")}\nGitHub HTTPS · ${result.optString("https")}\nTunnel container · ${result.optString("tunnel")}"
+                        "Cloudflare DNS · ${result.optString("dns")}\nGitHub HTTPS · ${result.optString("https")}\nTunnel container · ${result.optString("tunnel")}\nUpdater · ${result.optString("updater","Unknown")}"
                     else "Check unavailable. Try again in a minute."
                 }
             }

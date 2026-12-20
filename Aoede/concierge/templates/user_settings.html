@@ -712,6 +712,18 @@
             </div>
             <div class="user-settings-panel-body">
                 <label class="playback-pref">
+                    <span class="playback-pref-info"><strong>Aoede Connect</strong>
+                    <span class="playback-pref-help">Allow other enabled devices on this account to control playback. Keep Aoede open.</span></span>
+                    <input type="checkbox" id="aoede-connect">
+                </label>
+                <button class="btn-secondary" type="button" id="aoede-peers">Playback devices</button>
+                <div id="aoede-peer-list" role="status" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;overflow-wrap:anywhere"></div>
+                <label class="playback-pref">
+                    <span class="playback-pref-info"><strong>Refresh offline playlists</strong>
+                    <span class="playback-pref-help">Check for new songs every 30 minutes while open. May use mobile data if the browser cannot identify your connection. Existing files are kept.</span></span>
+                    <input type="checkbox" id="aoede-smartOffline">
+                </label>
+                <label class="playback-pref">
                     <div class="playback-pref-info">
                         <strong>Volume normalization</strong>
                         <span class="playback-pref-help">
