@@ -59,7 +59,9 @@ SpotiFLAC binds verification to the network and browser context that starts the 
 
 The default **Automatic** policy tries the isolated worker first and retains the Concierge downloader as a compatibility fallback. **Isolated worker only** disables that fallback; **Legacy Concierge only** bypasses the isolated worker.
 
-A lossless provider is attempted only while its signed session is connected and unexpired. To connect one:
+For Spotify downloads from any user, the isolated worker checks existing lossless sessions before launching SpotiFLAC. If none are usable, it tries the providers’ non-interactive connection flow until one succeeds. A challenge pauses automatic attempts for that provider for five minutes. Downloads continue through the existing alternatives when verification is required. No browser opens automatically. **Disconnect** also disables automatic connection for that provider until an administrator reconnects it.
+
+To connect manually:
 
 1. Select **Connect** for the provider.
 2. Open its verification browser.

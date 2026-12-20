@@ -65,6 +65,86 @@ def test_native_browser_transport_keeps_worker_auth_and_input_limits(monkeypatch
     asyncio.run(check())
 
 
+@pytest.fixture(autouse=True)
+def isolate_provider_state(monkeypatch, tmp_path):
+    monkeypatch.setattr(worker, "_disconnect_marker", lambda provider: tmp_path / f".off-{provider}")
+    monkeypatch.setattr(worker, "SPOTIFLAC_RETRY_AFTER", {})
+    monkeypatch.setattr(worker, "SPOTIFLAC_PENDING_AUTH", {})
+
+
+def fake_sessions(monkeypatch, connected=(), automatic=(), failing=()):
+    active = set(connected)
+    calls = []
+
+    class Client:
+        expires_at = refresh_after = capabilities = None
+
+        def __init__(self, provider):
+            self.provider = provider
+            self.authenticated = provider in active
+
+        async def ensure_session(self):
+            calls.append(("ensure", self.provider))
+
+        async def bootstrap(self):
+            calls.append(("bootstrap", self.provider))
+            if self.provider in failing:
+                raise TimeoutError("private response")
+            if self.provider not in automatic:
+                return "verification_required"
+            active.add(self.provider)
+            self.authenticated = True
+            return True
+
+        def clear(self):
+            active.discard(self.provider)
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(worker, "_spotiflac_client", Client)
+    return calls
+
+
+def test_download_starts_once_and_respects_admin_choice(monkeypatch, tmp_path):
+    calls = fake_sessions(monkeypatch, connected=["tidal"], automatic=["tidal", "qobuz", "deezer"])
+    asyncio.run(worker.disconnect_provider("tidal"))
+    worker.SPOTIFLAC_PENDING_AUTH["qobuz"] = {"expires_at": time.time() + 60}
+
+    def download(state, command):
+        assert "ext:deezer" in command
+        (tmp_path / "song.flac").touch()
+        return True, ""
+
+    monkeypatch.setattr(worker, "_run_command", download)
+    for n in range(2):
+        state = worker.JobState(worker.DownloadRequest(job_id=str(n), url="https://open.spotify.com/track/abc"))
+        assert worker._run_spotiflac(state, tmp_path)
+    assert calls == [("bootstrap", "deezer"), ("ensure", "deezer")]
+
+
+def test_concurrent_downloads_share_bootstrap_and_skip_failed_provider(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    calls = fake_sessions(monkeypatch, failing=["tidal"], automatic=["qobuz"])
+    start = threading.Barrier(2)
+
+    def download(state, command):
+        assert "ext:qobuz-web" in command
+        (tmp_path / f"{state.request.job_id}.flac").touch()
+        return True, ""
+
+    def run(job_id):
+        state = worker.JobState(worker.DownloadRequest(job_id=job_id, url="https://open.spotify.com/track/abc"))
+        start.wait(timeout=3)
+        return worker._run_spotiflac(state, tmp_path)
+
+    monkeypatch.setattr(worker, "_run_command", download)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(run, ["one", "two"])) == [True, True]
+    assert calls == [("bootstrap", "tidal"), ("bootstrap", "qobuz"), ("ensure", "qobuz")]
+
+
 def test_spotiflac_uses_pinned_extension_provider_names(tmp_path, monkeypatch):
     request = worker.DownloadRequest(
         job_id="provider-test",
@@ -72,11 +152,7 @@ def test_spotiflac_uses_pinned_extension_provider_names(tmp_path, monkeypatch):
     )
     state = worker.JobState(request)
     captured = []
-    monkeypatch.setattr(
-        worker,
-        "_connected_spotiflac_services",
-        lambda: ["ext:tidal-web", "ext:qobuz-web", "ext:deezer", "ext:amazon"],
-    )
+    calls = fake_sessions(monkeypatch, connected=worker.SPOTIFLAC_PROVIDERS)
 
     def fake_run_command(_state, command, timeout=2400):
         captured.append(command)
@@ -93,6 +169,7 @@ def test_spotiflac_uses_pinned_extension_provider_names(tmp_path, monkeypatch):
     ]
     assert all(command[command.index("--timeout") + 1] == "90" for command in captured)
     assert len(state.fallback_reasons) == 4
+    assert calls == [("ensure", p) for p in worker.SPOTIFLAC_PROVIDERS]
 
 
 def test_spotiflac_skips_browser_auth_when_no_provider_session_exists(tmp_path, monkeypatch):
@@ -101,7 +178,7 @@ def test_spotiflac_skips_browser_auth_when_no_provider_session_exists(tmp_path, 
         url="https://open.spotify.com/track/abc",
     )
     state = worker.JobState(request)
-    monkeypatch.setattr(worker, "_connected_spotiflac_services", lambda: [])
+    calls = fake_sessions(monkeypatch)
     monkeypatch.setattr(
         worker,
         "_run_command",
@@ -109,6 +186,8 @@ def test_spotiflac_skips_browser_auth_when_no_provider_session_exists(tmp_path, 
     )
 
     assert worker._run_spotiflac(state, tmp_path) is False
+    assert worker._run_spotiflac(state, tmp_path) is False
+    assert calls == [("bootstrap", p) for p in worker.SPOTIFLAC_PROVIDERS]
     assert "No connected SpotiFLAC lossless provider session" in state.fallback_reasons[0]
 
 
@@ -119,7 +198,7 @@ def test_spotiflac_shared_auth_timeout_does_not_retry_every_provider(tmp_path, m
     )
     state = worker.JobState(request)
     captured = []
-    monkeypatch.setattr(worker, "_connected_spotiflac_services", lambda: ["ext:tidal-web", "ext:qobuz-web"])
+    fake_sessions(monkeypatch, connected=["tidal", "qobuz"])
 
     def fake_run_command(_state, command, timeout=2400):
         captured.append(command)

@@ -51,6 +51,7 @@ SPOTIFLAC_AUTH_LOCKS = {provider: asyncio.Lock() for provider in SPOTIFLAC_PROVI
 SPOTIFLAC_SESSION_LOCKS = {provider: threading.Lock() for provider in SPOTIFLAC_PROVIDERS}
 SPOTIFLAC_PENDING_AUTH: dict[str, dict[str, str | float]] = {}
 SPOTIFLAC_AUTH_CALLBACK_TTL_SECONDS = 300
+SPOTIFLAC_RETRY_AFTER: dict[str, float] = {}
 
 
 class DownloadRequest(BaseModel):
@@ -318,15 +319,46 @@ def _verification_result_page(message: str, *, success: bool, status_code: int =
     )
 
 
-def _connected_spotiflac_services() -> list[str]:
-    connected = []
-    for provider, definition in SPOTIFLAC_PROVIDERS.items():
+def _disconnect_marker(provider: str) -> Path:
+    return Path.home() / ".spotiflac" / f".aoede-disconnected-{provider}"
+
+
+def _manual_connection_succeeded(provider: str) -> None:
+    _disconnect_marker(provider).unlink(missing_ok=True)
+    SPOTIFLAC_RETRY_AFTER.pop(provider, None)
+    SPOTIFLAC_PENDING_AUTH.pop(provider, None)
+
+
+async def _prepare_spotiflac_session(provider: str, *, allow_start: bool) -> bool:
+    """Called under the provider job lock. Never open a browser or consume a manual challenge."""
+    if _disconnect_marker(provider).exists():
+        return False
+    if SPOTIFLAC_PENDING_AUTH.get(provider, {}).get("expires_at", 0) > time.time():
+        return False
+    if time.monotonic() < SPOTIFLAC_RETRY_AFTER.get(provider, 0):
+        return False
+    try:
+        client = _spotiflac_client(provider)
         try:
-            if _spotiflac_provider_status(provider)["connected"]:
-                connected.append(definition["service"])
-        except Exception:
-            logger.debug("Could not inspect SpotiFLAC provider %s", provider, exc_info=True)
-    return connected
+            async with asyncio.timeout(5):
+                if client.authenticated:
+                    await client.ensure_session()
+                elif allow_start:
+                    # Only a successful non-interactive bootstrap can unlock a download.
+                    if await client.bootstrap() is not True:
+                        SPOTIFLAC_RETRY_AFTER[provider] = time.monotonic() + 300
+                        return False
+                else:
+                    return False
+                if client.authenticated:
+                    return True
+        finally:
+            with suppress(Exception):
+                await client.aclose()
+    except Exception as exc:
+        logger.warning("Provider session check failed for %s (%s)", provider, type(exc).__name__)
+    SPOTIFLAC_RETRY_AFTER[provider] = time.monotonic() + 60
+    return False
 
 
 @asynccontextmanager
@@ -514,6 +546,7 @@ async def start_provider_auth(provider: str) -> dict:
             try:
                 result = await client.bootstrap()
                 if result is True and client.authenticated:
+                    _manual_connection_succeeded(provider)
                     return {"status": "connected", "provider": _spotiflac_provider_status(provider)}
                 verification_url = _spotiflac_challenge_url(client, provider)
                 return {
@@ -572,6 +605,7 @@ async def complete_provider_auth_callback(
                 await client.exchange_grant(grant)
                 if not client.authenticated:
                     raise RuntimeError("provider did not return an authenticated session")
+                _manual_connection_succeeded(provider)
             except Exception as exc:
                 logger.warning("SpotiFLAC provider %s callback exchange failed: %s", provider, exc)
                 return _verification_result_page(
@@ -580,7 +614,6 @@ async def complete_provider_auth_callback(
             finally:
                 await client.aclose()
 
-    SPOTIFLAC_PENDING_AUTH.pop(provider, None)
     auth_browser_manager.clear_captured_grant(provider)
     return _verification_result_page("The provider session is now connected.", success=True)
 
@@ -596,6 +629,7 @@ async def complete_provider_auth(provider: str, request: ProviderGrantRequest) -
                 await client.exchange_grant(request.grant)
                 if not client.authenticated:
                     raise RuntimeError("provider did not return an authenticated session")
+                _manual_connection_succeeded(provider)
                 return {"status": "connected", "provider": _spotiflac_provider_status(provider)}
             except Exception as exc:
                 logger.warning("SpotiFLAC provider %s grant exchange failed: %s", provider, exc)
@@ -624,6 +658,7 @@ async def complete_provider_browser_auth(provider: str) -> dict:
                 await client.exchange_grant(grant)
                 if not client.authenticated:
                     raise RuntimeError("provider did not return an authenticated session")
+                _manual_connection_succeeded(provider)
                 result = _spotiflac_provider_status(provider)
                 auth_browser_manager.clear_captured_grant(provider)
                 return result
@@ -643,6 +678,7 @@ async def disconnect_provider(provider: str) -> dict:
         async with _spotiflac_session_guard(provider):
             client = _spotiflac_client(provider)
             try:
+                _disconnect_marker(provider).touch(mode=0o600)
                 client.clear()
                 return {"status": "disconnected", "provider": _spotiflac_provider_status(provider)}
             finally:
@@ -801,20 +837,20 @@ def _write_cookie_file(folder: Path, request: DownloadRequest) -> Path | None:
 
 def _run_spotiflac(state: JobState, folder: Path) -> bool:
     _raise_if_cancelled(state)
-    providers = _connected_spotiflac_services()
-    if not providers:
-        state.append_fallback("No connected SpotiFLAC lossless provider session; using non-interactive fallbacks")
-        return False
+    state.update(progress=5, message="Checking lossless provider sessions")
+    # Check every existing session before attempting any new connection.
+    candidates = [(p, False) for p in SPOTIFLAC_PROVIDERS] + [(p, True) for p in SPOTIFLAC_PROVIDERS]
+    attempted = False
 
     # SpotiFLAC's extension bridge creates signed-session asyncio primitives
     # per process. After one provider times out, reusing that process for the
     # next provider can bind those primitives to a closed event loop. Keep the
     # providers isolated so one unhealthy service cannot poison every fallback.
-    providers_by_service = {definition["service"]: provider for provider, definition in SPOTIFLAC_PROVIDERS.items()}
-    for service in providers:
+    for provider, allow_start in candidates:
+        if attempted and allow_start:
+            break
         _raise_if_cancelled(state)
-        provider = providers_by_service[service]
-        state.update(progress=8, message=f"Trying SpotiFLAC provider {service.removeprefix('ext:')}")
+        service = SPOTIFLAC_PROVIDERS[provider]["service"]
         command = [
             "spotiflac",
             state.request.url,
@@ -829,6 +865,12 @@ def _run_spotiflac(state: JobState, folder: Path) -> bool:
             "--no-enrich",
         ]
         with SPOTIFLAC_SESSION_LOCKS[provider]:
+            _raise_if_cancelled(state)
+            if not asyncio.run(_prepare_spotiflac_session(provider, allow_start=allow_start)):
+                continue
+            _raise_if_cancelled(state)
+            attempted = True
+            state.update(progress=8, message=f"Trying SpotiFLAC provider {service.removeprefix('ext:')}")
             ok, output = _run_command(state, command)
         if ok and _audio_files(folder):
             state.update(engine="spotiflac")
@@ -851,6 +893,10 @@ def _run_spotiflac(state: JobState, folder: Path) -> bool:
                 "SpotiFLAC shared signed-session authentication failed; skipped equivalent provider retries"
             )
             break
+    if not attempted:
+        state.append_fallback(
+            "No connected SpotiFLAC lossless provider session; check verification in Download Manager. Using fallbacks"
+        )
     return False
 
 
