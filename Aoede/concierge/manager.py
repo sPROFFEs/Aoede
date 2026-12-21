@@ -7,10 +7,12 @@ import threading
 import time
 
 import docker
+import storage_maintenance
 from aoede_config import settings
 from starlette.concurrency import run_in_threadpool
 
 client = docker.from_env()
+POOL_ROOT = "/saas-data/pool"
 DATA_ROOT = f"{settings.MUSIC_ROOT}"  # Ruta interna del contenedor (/saas-data/users)
 logger = logging.getLogger(__name__)
 
@@ -83,9 +85,14 @@ def get_or_spawn_container(username: str) -> str:
             # Legacy containers drop all capabilities but default to UID 0,
             # which cannot write the SQLite files owned by UID 1000.
             config = container.attrs.get("Config", {})
+            logs = container.attrs.get("HostConfig", {}).get("LogConfig", {})
+            unlimited = logs.get("Type") == "json-file" and not (logs.get("Config") or {}).get("max-size")
             legacy = (
                 container.status == "exited"
-                and config.get("User", "") in {"", "0", "root", "0:0"}
+                and (
+                    config.get("User", "") in {"", "0", "root", "0:0"}
+                    or (config.get("User") == "1000:1000" and unlimited)
+                )
                 and any(
                     mount.get("Type") == "bind"
                     and mount.get("Destination") == "/data"
@@ -115,6 +122,7 @@ def get_or_spawn_container(username: str) -> str:
             name=container_name,
             detach=True,
             user="1000:1000",
+            log_config=docker.types.LogConfig(type="json-file", config={"max-size": "10m", "max-file": "3"}),
             network="aoede-global",  # Ensure this network exists in your docker-compose
             cap_drop=["ALL"],
             security_opt=["no-new-privileges:true"],
@@ -197,24 +205,20 @@ def stop_user_container(username: str):
 
 
 def get_dir_size(path):
-    """Calcula el tamaño total de un directorio en bytes de forma recursiva, ignorando directorios inaccesibles."""
+    """Count regular files only. A concurrent deletion is harmless, a partial scan is not."""
     total = 0
     try:
-        if not os.path.exists(path):
-            return 0
-        with os.scandir(path) as it:
-            for entry in it:
+        with os.scandir(path) as entries:
+            for entry in entries:
                 try:
                     if entry.is_file(follow_symlinks=False):
                         total += entry.stat(follow_symlinks=False).st_size
                     elif entry.is_dir(follow_symlinks=False):
                         total += get_dir_size(entry.path)
-                except (PermissionError, OSError):
+                except FileNotFoundError:
                     continue
-    except (PermissionError, OSError):
+    except FileNotFoundError:
         pass
-    except Exception as e:
-        logger.debug("Failed to measure disk usage for %s: %s", path, e)
     return total
 
 
@@ -223,10 +227,24 @@ def invalidate_pool_status_cache():
         _pool_status_cache["timestamp"] = 0.0
 
 
-def move_into_pool(source, destination):
+def pool_volume():
+    return POOL_ROOT if os.path.isdir(POOL_ROOT) else os.path.dirname(POOL_ROOT)
+
+
+def move_into_pool(source, destination, *, limit_gb=None):
     # A full scan must see the file either before or after this increment, never both.
     size = os.path.getsize(source)
     with _pool_refresh_lock:
+        if limit_gb is not None:
+            if _measure_pool_bytes() + size > limit_gb * 1024**3:
+                raise OSError("Track exceeds the remaining library quota.")
+            parent = os.path.dirname(destination)
+            copying = os.stat(source).st_dev != os.stat(parent).st_dev
+            storage_maintenance.require_free_space(
+                parent, storage_maintenance.MIN_FREE_BYTES + (size if copying else 0)
+            )
+        if os.path.lexists(destination):
+            raise FileExistsError("Library destination already exists")
         shutil.move(source, destination)
         with _pool_status_lock:
             if _pool_status_cache["timestamp"]:
@@ -234,9 +252,7 @@ def move_into_pool(source, destination):
 
 
 def _measure_pool_bytes(force_refresh: bool = False, cached_only: bool = False):
-    measure_root = os.path.dirname(DATA_ROOT.rstrip("/"))
-    if not measure_root or measure_root == "/":
-        measure_root = "/saas-data"
+    measure_root = POOL_ROOT
 
     now = time.time()
     ttl = max(int(getattr(settings, "POOL_STATUS_CACHE_TTL_SECONDS", 60) or 0), 0)
@@ -273,6 +289,8 @@ def refresh_pool_status_cache():
         return
     try:
         _measure_pool_bytes()
+    except OSError as exc:
+        logger.warning("Cannot refresh library size: %s", exc)
     finally:
         _pool_refresh_lock.release()
 
@@ -280,12 +298,10 @@ def refresh_pool_status_cache():
 def get_pool_status(db, force_refresh: bool = False, cached_only: bool = False):
     """
     Retorna (used_gb, limit_gb, percent) del Global Pool.
-    Calcula el uso total de HOST_DATA_ROOT (/saas-data).
+    Cuenta solo los archivos de la biblioteca.
     Lee el limit_gb de SystemSettings.
     """
     try:
-        # 1. Calcular uso total del disco (Global). This recursive scan is
-        # cached because admin/system screens poll it frequently.
         if cached_only:
             used_bytes = _measure_pool_bytes(cached_only=True)
         else:
@@ -307,8 +323,10 @@ def get_pool_status(db, force_refresh: bool = False, cached_only: bool = False):
         limit_gb = sys_settings.pool_limit_gb
 
         percent = (used_gb / limit_gb) * 100 if limit_gb > 0 else 0
-        return round(used_gb, 2), limit_gb, round(min(percent, 100), 1)
+        return (used_bytes * 100 // 1024**3) / 100, limit_gb, round(min(percent, 100), 1)
 
     except Exception as e:
         logger.warning("Failed to compute pool quota status: %s", e)
-        return 0.0, 100, 0.0
+        if not cached_only:
+            raise OSError("Cannot verify library quota. Check storage and permissions.") from e
+        return 0.0, 0, 0.0

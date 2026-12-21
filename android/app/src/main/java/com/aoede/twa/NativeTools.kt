@@ -1724,7 +1724,9 @@ class NativeTools(private val ui: NativeUi) {
         val footer =
             LinearLayout(ui.activity).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
         block.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(10) })
-        ui.label("${job.optInt("progress").coerceIn(0, 100)}% completion", 12, footer, ui.muted)
+        val eta = job.optLong("eta_seconds")
+        val remaining = if (eta > 0) " · ~${(eta + 59) / 60} min left" else ""
+        ui.label("${job.optInt("progress").coerceIn(0, 100)}% completion$remaining", 12, footer, ui.muted)
             .layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         if (failed)
             ui.button("Retry", footer) { retry() }.layoutParams =
@@ -2944,7 +2946,7 @@ class NativeTools(private val ui: NativeUi) {
                 result.optJSONObject("disk")?.let { disk ->
                     val low = disk.optBoolean("low")
                     ui.label(
-                        "${disk.optDouble("free_gb")} GiB free on disk" + if (low) " · Low space" else "",
+                        "${disk.optDouble("free_gb")} GiB free on library volume" + if (low) " · Low space" else "",
                         14, metrics, if (low) 0xffdc2626.toInt() else ui.muted,
                     )
                 }
@@ -2968,9 +2970,9 @@ class NativeTools(private val ui: NativeUi) {
                 )
                 monitorMetric(
                     metrics,
-                    "Storage pool",
+                    "Library quota",
                     pool.optDouble("percent", 0.0),
-                    "${pool.optDouble("used", 0.0)}GB used of ${pool.optDouble("limit", 0.0)}GB",
+                    "${pool.optDouble("used", 0.0)} GiB used of ${pool.optDouble("limit", 0.0)} GiB",
                     "hard-drive",
                     if (pool.optDouble("percent") > 90) 0xffdc2626.toInt() else 0xff3b82f6.toInt(),
                 )
@@ -2993,8 +2995,20 @@ class NativeTools(private val ui: NativeUi) {
                     else "Check unavailable. Try again in a minute."
                 }
             }
+            val storage = ui.button("Check files and measure storage", operations) {}
+            val report = ui.label("", 14, operations, ui.muted)
+            storage.setOnClickListener {
+                storage.isEnabled = false
+                report.text = "Measuring storage…"
+                api.execute({ api.request("/admin/api/installation") }) { result, _ ->
+                    storage.isEnabled = true
+                    report.text = if (result is JSONObject)
+                        result.keys().asSequence().joinToString("\n") { "$it · ${result.optString(it)}" }
+                    else "Storage check unavailable on this server."
+                }
+            }
             val limit =
-                ui.labelledField("Pool limit (GB)", operations).apply {
+                ui.labelledField("Pool limit (GiB)", operations).apply {
                     inputType = android.text.InputType.TYPE_CLASS_NUMBER
                 }
             api.execute({ api.request("/admin/api/system-stats") }) { value, error ->
@@ -4123,6 +4137,12 @@ class NativeTools(private val ui: NativeUi) {
                             "radio",
                         )
                     ui.label(provider.optString("status").replace('_', ' '), 14, panel, ui.accent)
+                    provider.optJSONObject("session_health")?.let { health ->
+                        if (health.optInt("failures") > 0)
+                            ui.label("Refresh failed · retry pending", 13, panel, ui.muted)
+                        else if (health.has("last_renewal"))
+                            ui.label("Renewed ${health.optString("last_renewal")}", 13, panel, ui.muted)
+                    }
                     ui.label("Session expiry", 13, panel, ui.muted)
                     ui.label(
                         provider.optString("expires_at").takeIf { it.isNotBlank() && it != "null" }
@@ -4387,7 +4407,7 @@ class NativeTools(private val ui: NativeUi) {
                         check(current()) { "Verification page closed" }
                         val c = api.connection("/api/mobile/v2/admin/browser/$id/frame")
                         try {
-                            require(c.responseCode == 200)
+                            if (c.responseCode != 200) throw NativeApi.Failure(c.responseCode, "Page image unavailable")
                             val bytes = c.inputStream.use { it.readBytesBounded(1024 * 1024) }
                             val bounds =
                                 android.graphics.BitmapFactory.Options().apply {
@@ -4418,6 +4438,8 @@ class NativeTools(private val ui: NativeUi) {
                         if (error == null) {
                             frameErrors = 0
                             if (foreground) main.postDelayed(this, 1000)
+                        } else if (error is NativeApi.Failure && error.code in listOf(400, 401, 403, 404, 410)) {
+                            status.text = "Session unavailable. Sign in again or reopen verification."
                         } else {
                             frameErrors++
                             status.text =

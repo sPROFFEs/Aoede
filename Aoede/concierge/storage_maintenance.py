@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import stat
+import threading
 import time
 from pathlib import Path
 
@@ -22,40 +25,42 @@ TRASH_EXTENSIONS = {".part", ".ytdl", ".tmp", ".cache"}
 DEFAULT_MINIMUM_AGE_SECONDS = 24 * 60 * 60
 
 
-def _stale_file(path: Path, cutoff: float) -> bool:
+_cleanup_lock = threading.Lock()
+COVER_CACHE_LIMIT = 512 * 1024**2
+
+
+def _regular(path):
     try:
-        return not path.is_symlink() and path.is_file() and path.stat().st_mtime <= cutoff
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            return info
     except OSError:
-        return False
+        pass
+    return None
 
 
-def _stale_tree(path: Path, cutoff: float) -> bool:
-    try:
-        for root, dirs, files in os.walk(path, followlinks=False):
-            root_path = Path(root)
-            dirs[:] = [name for name in dirs if not (root_path / name).is_symlink()]
-            for name in files:
-                if not _stale_file(root_path / name, cutoff):
-                    return False
-        return True
-    except OSError:
-        return False
-
-
-def _remove_empty_directories(root: Path) -> int:
-    removed = 0
-    if not root.exists():
-        return removed
-    for current, _dirs, _files in os.walk(root, topdown=False, followlinks=False):
-        path = Path(current)
-        if path == root or path.is_symlink():
+def _cover_candidates(roots, cutoff):
+    # Only reproducible image derivatives. Uploaded artwork lives elsewhere.
+    entries = []
+    total = 0
+    for root, pattern in roots:
+        if not root.is_dir() or root.resolve() != root.absolute():
             continue
-        try:
-            path.rmdir()
-            removed += 1
-        except OSError:
-            pass
-    return removed
+        for path in root.iterdir():
+            if not (info := _regular(path)):
+                continue
+            if path.name.startswith("tmp") and path.suffix == ".tmp" and info.st_mtime <= cutoff:
+                yield path, info
+            elif re.fullmatch(pattern, path.name):
+                total += info.st_size
+                if info.st_mtime <= cutoff:
+                    entries.append((max(info.st_atime, info.st_mtime), path, info))
+    if total > COVER_CACHE_LIMIT:
+        for _, path, info in sorted(entries):
+            yield path, info
+            total -= info.st_size
+            if total <= COVER_CACHE_LIMIT:
+                break
 
 
 def purge_stale_storage(
@@ -66,90 +71,91 @@ def purge_stale_storage(
     protected_staging_names: set[str] | None = None,
     minimum_age_seconds: int = DEFAULT_MINIMUM_AGE_SECONDS,
     now_timestamp: float | None = None,
+    dry_run: bool = False,
+    cover_roots=(),
 ) -> dict[str, int]:
-    """Remove old Aoede residue without touching global temp or active users."""
+    """Preview and cleanup share eligibility checks. Never follow links or remove a live job directory."""
     cutoff = (now_timestamp if now_timestamp is not None else time.time()) - max(60, minimum_age_seconds)
-    protected = {name for name in (protected_usernames or set()) if name}
-    protected_staging = {name for name in (protected_staging_names or set()) if name}
-    bytes_freed = 0
-    files_removed = 0
-    directories_removed = 0
+    protected = protected_staging_names or set()
+    result = dict(bytes_freed=0, files_removed=0, directories_removed=0, eligible_bytes=0, errors=0)
+
+    def remove(path, info):
+        result["eligible_bytes"] += info.st_size
+        if dry_run:
+            return
+        try:
+            if path.lstat() != info:
+                return
+            path.unlink()
+            result["bytes_freed"] += info.st_size
+            result["files_removed"] += 1
+        except OSError:
+            result["errors"] += 1
+
+    def scan(root, *, staging):
+        if not root.is_dir() or root.resolve() != root.absolute():
+            return
+        for current, dirs, files in os.walk(root, topdown=False, followlinks=False):
+            folder = Path(current)
+            in_cache = ".spotdl-cache" in folder.relative_to(root).parts
+            for name in files:
+                path = folder / name
+                if not staging and not in_cache and path.suffix.lower() not in TRASH_EXTENSIONS:
+                    continue
+                info = _regular(path)
+                if info and info.st_mtime <= cutoff:
+                    remove(path, info)
+            if dry_run or not (staging or in_cache):
+                continue
+            try:
+                if folder.stat().st_mtime <= cutoff or files or dirs:
+                    folder.rmdir()
+                    result["directories_removed"] += 1
+            except OSError:
+                pass  # Still contains fresh or protected entries.
 
     for staging_root in staging_roots:
-        if not staging_root.exists():
+        if not staging_root.is_dir() or staging_root.resolve() != staging_root.absolute():
             continue
-        for current, dirs, files in os.walk(staging_root, followlinks=False):
-            current_path = Path(current)
-            try:
-                relative_parts = current_path.relative_to(staging_root).parts
-            except ValueError:
+        for job in staging_root.iterdir():
+            match = re.fullmatch(r"aoede-(\d+)-[a-zA-Z0-9_-]+", job.name)
+            if job.name in protected or (match and match[1] in protected):
                 continue
-            if relative_parts and relative_parts[0] in protected_staging:
-                dirs.clear()
+            scan(job, staging=True)
+
+    if not users_root.is_symlink() and users_root.is_dir():
+        for user in users_root.iterdir():
+            if user.is_symlink() or not user.is_dir() or user.name in (protected_usernames or ()):
                 continue
-            dirs[:] = [name for name in dirs if not (current_path / name).is_symlink()]
-            if current_path == staging_root:
-                dirs[:] = [name for name in dirs if name not in protected_staging]
-            for name in files:
-                path = current_path / name
-                if not _stale_file(path, cutoff):
-                    continue
-                try:
-                    size = path.stat().st_size
-                    path.unlink()
-                    bytes_freed += size
-                    files_removed += 1
-                except OSError:
-                    continue
-        directories_removed += _remove_empty_directories(staging_root)
+            scan(user / "music", staging=False)
 
-    if users_root.exists():
-        for current, dirs, files in os.walk(users_root, followlinks=False):
-            current_path = Path(current)
-            try:
-                relative_parts = current_path.relative_to(users_root).parts
-            except ValueError:
-                continue
-            if relative_parts and relative_parts[0] in protected:
-                dirs.clear()
-                continue
+    for path, info in _cover_candidates(cover_roots, cutoff):
+        remove(path, info)
+    return result
 
-            dirs[:] = [name for name in dirs if not (current_path / name).is_symlink()]
-            for name in files:
-                path = current_path / name
-                if path.suffix.lower() not in TRASH_EXTENSIONS or not _stale_file(path, cutoff):
-                    continue
-                try:
-                    size = path.stat().st_size
-                    path.unlink()
-                    bytes_freed += size
-                    files_removed += 1
-                except OSError:
-                    continue
 
-            for name in list(dirs):
-                if name != ".spotdl-cache":
-                    continue
-                cache_path = current_path / name
-                if not _stale_tree(cache_path, cutoff):
-                    continue
-                cache_bytes = 0
-                for cache_root, _cache_dirs, cache_files in os.walk(cache_path, followlinks=False):
-                    for cache_file in cache_files:
-                        try:
-                            cache_bytes += (Path(cache_root) / cache_file).stat().st_size
-                        except OSError:
-                            pass
-                try:
-                    shutil.rmtree(cache_path)
-                    dirs.remove(name)
-                    bytes_freed += cache_bytes
-                    directories_removed += 1
-                except OSError:
-                    continue
+def maintain_storage(*, dry_run=False):
+    import database
+    from aoede_config import settings
+    from cover_cache import COVER_CACHE_DIR
 
-    return {
-        "bytes_freed": bytes_freed,
-        "files_removed": files_removed,
-        "directories_removed": directories_removed,
-    }
+    with _cleanup_lock:
+        with database.SessionLocal() as db:
+            active = (
+                db.query(database.DownloadJob.id, database.User.username)
+                .outerjoin(database.User, database.User.id == database.DownloadJob.user_id)
+                .filter(database.DownloadJob.status.in_(("pending", "processing", "downloading")))
+                .all()
+            )
+        users = {name for _, name in active if name}
+        jobs = {str(job_id) for job_id, _ in active}
+        result = purge_stale_storage(
+            staging_roots=(Path(settings.DOWNLOADER_STAGING_ROOT) / "jobs", Path("/saas-data/download-work")),
+            users_root=Path(settings.MUSIC_ROOT),
+            protected_usernames=users,
+            protected_staging_names=jobs,
+            dry_run=dry_run,
+            cover_roots=((COVER_CACHE_DIR, r"[0-9]+\.jpg"), (Path("/saas-data/cache/covers"), r"[a-f0-9]{32}\.jpg")),
+        )
+        result.update(protected_active_users=len(users), protected_active_jobs=len(jobs))
+        return result

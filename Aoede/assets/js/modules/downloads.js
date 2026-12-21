@@ -7,9 +7,6 @@ import * as state from './state.js';
 import * as ui from './ui.js';
 import * as collections from './collections.js';
 
-// Jobs seen in an active state, so we can toast exactly once when each
-// flips to a terminal state — even while the downloads modal is closed
-// (polling keeps running while any job is active).
 const activeJobTracker = new Map();
 const panelMarkup = new WeakMap();
 let collectionFilter = null;
@@ -186,9 +183,6 @@ function stopDownloadPolling() {
 }
 
 export function initDownloadHud() {
-  // One-time badge refresh on boot — do NOT start perpetual polling here.
-  // Polling is started when the modal opens or a download is queued, and
-  // auto-stops once there are no active jobs and the modal is closed.
   void refreshDeleteResponsesBadge();
   void refreshJobs();
   document.addEventListener('visibilitychange', () => {
@@ -216,14 +210,11 @@ async function refreshDeleteResponsesBadge() {
       badge.style.display = 'none';
     }
   } catch (e) {
-    // Silent by design: this badge is secondary UI.
   } finally {
     clearTimeout(timer);
     badgeRequest = null;
   }
 }
-
-// === OPEN/CLOSE MODAL ===
 
 export async function openDownloadsModal(playlistId = null) {
   collectionFilter = playlistId;
@@ -231,9 +222,6 @@ export async function openDownloadsModal(playlistId = null) {
   if (modal) modal.classList.remove('hidden');
   refreshDeleteResponsesBadge();
   ensureDownloadPolling();
-  // Await so callers that queue a download and then open the modal
-  // can rely on the freshly-pending row being rendered before they
-  // return — see triggerDownload / executeDownload / handleModalDownload.
   await refreshJobs();
 }
 
@@ -348,10 +336,7 @@ export async function refreshDeleteResponses() {
   }
 }
 
-// === REFRESH JOBS LIST ===
-
 export async function refreshJobs() {
-  // Explicit refreshes replace stale requests; scheduled polling waits for completion.
   if (state.jobsRefreshController) {
     try {
       state.jobsRefreshController.abort();
@@ -372,15 +357,9 @@ export async function refreshJobs() {
         : fetch(`${state.API}/jobs?playlist_id=${encodeURIComponent(filter)}`, { signal: controller.signal })
     ]);
 
-    // Stale-response guard: a newer refreshJobs may have superseded us
-    // between fetch dispatch and resolution. AbortController covers the
-    // fetch itself; this catches the gap between fetch and json().
     if (controller.signal.aborted || state.jobsRefreshController !== controller) return;
 
     if (!res.ok) {
-      // 401 happens on session expiry; everything else is a server
-      // problem. Surface both — silent console errors are why this bug
-      // went unreported for so long.
       const container = document.getElementById('jobs-list');
       if (container && isDownloadsModalOpen()) {
         const msg =
@@ -414,9 +393,6 @@ export async function refreshJobs() {
       }
     }
 
-    // Auto-stop polling: no reason to keep ticking when there are no active
-    // jobs and the modal is not visible.  Polling restarts automatically when
-    // the modal opens or a new download is queued.
     if (activeCount > 0) ensureDownloadPolling();
     else if (!isDownloadsModalOpen() && !isDeleteResponsesModalOpen()) stopDownloadPolling();
 
@@ -435,11 +411,14 @@ export async function refreshJobs() {
       return;
     }
 
+    const eta = (seconds) => (seconds ? ' · ~' + Math.ceil(seconds / 60) + ' min remaining' : '');
     paintPanel(
       container,
       (filter === null
         ? ''
-        : '<p>Showing this collection · <button class="btn-secondary" onclick="openDownloadsModal()">All downloads</button></p>') +
+        : '<p>Showing this collection' +
+          eta(jobs[0].collection_eta_seconds) +
+          ' · <button class="btn-secondary" onclick="openDownloadsModal()">All downloads</button></p>') +
         jobs
           .map((j) => {
             const uiState = getJobUiState(j);
@@ -461,7 +440,7 @@ export async function refreshJobs() {
                             Source: ${source}
                         </div>
                     </div>
-                    <span class="status-badge ${uiState.badge}">${uiState.label}</span>
+                    <span class="status-badge ${uiState.badge}">${uiState.label}${eta(j.eta_seconds)}</span>
                 </div>
                 <div class="job-progress-bg">
                     <div class="job-progress-fill" style="width: ${j.progress}%"></div>
@@ -506,8 +485,6 @@ export async function refreshJobs() {
   }
 }
 
-// === RETRY FAILED DOWNLOAD ===
-
 export async function retryDownload(jobId) {
   ui.showToast('Retrying download...');
   try {
@@ -524,8 +501,6 @@ export async function retryDownload(jobId) {
     ui.showToast('Network error', 'error');
   }
 }
-
-// === HANDLE MODAL DOWNLOAD ===
 
 export function updateDownloadMode() {
   const button = document.getElementById('dl-modal-submit');
@@ -546,7 +521,6 @@ export async function handleModalDownload() {
     return;
   }
 
-  // Check for duplicate
   try {
     const dupCheck = await fetch(`${state.API}/check-duplicate?url=${encodeURIComponent(url)}`);
     const dupData = await dupCheck.json();
@@ -571,9 +545,6 @@ export async function handleModalDownload() {
       const payload = await res.json();
       ui.showToast(payload.message || 'Download queued', 'success');
       ensureDownloadPolling();
-      // Await so the freshly-queued job is rendered before this
-      // function returns — closes the window where a stale prior
-      // refresh could overwrite the new pending row.
       await refreshJobs();
     } else {
       const err = await res.json();
@@ -583,8 +554,6 @@ export async function handleModalDownload() {
     ui.showToast('Network error', 'error');
   }
 }
-
-// === TRIGGER DOWNLOAD FROM SEARCH ===
 
 export async function triggerDownload(trackData) {
   let track = trackData;
@@ -613,9 +582,6 @@ export async function triggerDownload(trackData) {
     if (res.ok) {
       const payload = await res.json();
       ui.showToast(payload.message || 'Download queued', 'success');
-      // openDownloadsModal triggers its own refreshJobs; awaiting it
-      // ensures the new pending row lands before the next polling
-      // tick can race against an older in-flight refresh.
       await openDownloadsModal();
     } else {
       const err = await res.json();
@@ -625,8 +591,6 @@ export async function triggerDownload(trackData) {
     ui.showToast('Network error', 'error');
   }
 }
-
-// === DOWNLOAD CONFIRMATION MODAL ===
 
 export function showDownloadConfirmModal(track) {
   const encoded = btoa(encodeURIComponent(JSON.stringify(track)));

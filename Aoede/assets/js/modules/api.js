@@ -33,11 +33,20 @@ export function playlistPath(id, suffix = '') {
     : `${state.API}/playlists/${encodeURIComponent(id)}${suffix}`;
 }
 
-export async function fetchPlaylists(options = {}) {
-  const res = await fetch(`${state.API}/playlists`, options);
+export async function fetchPlaylists(options = {}, preview, scope = preview ? 'local' : 'all') {
+  const res = await fetch(`${state.API}/playlists?scope=${scope}`, options);
   if (!res.ok)
     throw Object.assign(new Error(`Could not load collections (HTTP ${res.status})`), { status: res.status });
-  return res.json();
+  const data = await res.json();
+  if (preview && res.headers.get('X-Aoede-Remote') === '1') {
+    preview(data);
+    try {
+      return data.concat(await fetchPlaylists(options, null, 'remote'));
+    } catch (e) {
+      if (e.name === 'AbortError' || [401, 403].includes(e.status)) throw e;
+    }
+  }
+  return data;
 }
 
 export async function fetchPlaylist(playlistId) {

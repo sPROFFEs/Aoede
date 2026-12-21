@@ -50,9 +50,11 @@ REBUILD_REQUIRED_PATHS = {
     "concierge/Dockerfile.updater",
     "concierge/entrypoint.sh",
     "concierge/requirements.txt",
+    "concierge/requirements-spotdl.txt",
     "downloader-worker/Dockerfile",
     "downloader-worker/entrypoint.sh",
     "downloader-worker/requirements.txt",
+    "downloader-worker/requirements-spotdl.txt",
     "downloader-worker/worker.py",
     "downloader-worker/auth_browser.py",
 }
@@ -384,10 +386,14 @@ def _run_compose_command(
                                 stderr=stderr_text,
                             )
                         return completed
-                    except subprocess.TimeoutExpired:
+                    except subprocess.TimeoutExpired as tick:
                         if on_wait:
                             try:
-                                on_wait(elapsed + communicate_timeout)
+                                steps = re.findall(
+                                    r"\[(?:downloader|concierge|nginx)[^\]\n]{0,40} (\d{1,3}/\d{1,3})\]",
+                                    str((tick.stderr or "")[-4096:]) + str((tick.output or "")[-4096:]),
+                                )
+                                on_wait(elapsed + communicate_timeout, steps[-1] if steps else None)
                             except Exception:
                                 pass
                         if timeout_seconds is not None and (time.monotonic() - started_at) >= timeout_seconds:

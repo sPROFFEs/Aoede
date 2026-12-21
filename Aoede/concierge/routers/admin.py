@@ -1,9 +1,11 @@
 import asyncio
+import hashlib
 import logging
 import os
 import shutil
 import stat
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +30,7 @@ import runtime_metrics
 import security
 import storage_maintenance
 import track_identity
+import update_service
 import wrapped_service
 from aoede_config import settings
 from duplicate_service import MAX_CANDIDATES, find_similar_tracks
@@ -204,7 +207,7 @@ def admin_panel(request: Request, db: Session = Depends(get_db)):
         return RedirectResponse("/portal")
 
     # Calculate total disk space for HTML 'max' attribute
-    disk = shutil.disk_usage("/saas-data")
+    disk = shutil.disk_usage(manager.pool_volume())
     stats = {"disk_total": int(disk.total / (1024**3))}
 
     users = db.query(database.User).all()
@@ -523,7 +526,7 @@ def system_monitor(request: Request, db: Session = Depends(get_db)):
     admin = get_current_admin(request, db)
 
     # Disk Statistics on data path
-    disk = shutil.disk_usage("/saas-data")
+    disk = shutil.disk_usage(manager.pool_volume())
 
     stats = {
         "cpu_usage": psutil.cpu_percent(interval=None),
@@ -569,6 +572,7 @@ def system_monitor(request: Request, db: Session = Depends(get_db)):
                     name=peer.name,
                     status=peer.status,
                     last=peer.last_seen_at,
+                    synced=peer.last_sync_at,
                     latency=federation_service.peer_latency_ms.get(peer.id),
                     error=bool(peer.last_error),
                 )
@@ -843,6 +847,82 @@ async def system_connectivity(request: Request, admin: database.User = Depends(g
     return JSONResponse(dict(zip(keys, results)), headers={"Cache-Control": "private, no-store"})
 
 
+def _backend_hash():
+    digest = hashlib.sha256()
+    root = Path(__file__).resolve().parents[1]
+    for folder in (root, root / "routers", root / "routers/music"):
+        for path in sorted(folder.glob("*.py")):
+            digest.update(path.read_bytes())
+    return digest.digest()
+
+
+_backend_started = _backend_hash()
+_inspection_lock = threading.Lock()
+
+
+@router.get("/api/installation")
+def inspect_installation(db: Session = Depends(get_db), admin: database.User = Depends(get_current_admin)):
+    if not _inspection_lock.acquire(blocking=False):
+        raise HTTPException(409, "Inspection already running")
+    try:
+        report = {"Backend Python files": "current" if _backend_hash() == _backend_started else "restart required"}
+        for service, url in (
+            ("Downloader", "http://downloader:8081/health"),
+            ("Updater", "http://updater:8090/health"),
+        ):
+            try:
+                payload = httpx.get(url, timeout=3).raise_for_status().json()
+                if service == "Downloader":
+                    hashes = payload.get("source_hashes")
+                    current = hashes == update_service.worker_hashes() if hashes else None
+                else:
+                    current = payload.get("source_current")
+                report[service] = (
+                    "unknown (legacy runtime)" if current is None else "current" if current else "out of date"
+                )
+            except (httpx.HTTPError, ValueError, RuntimeError):
+                report[service] = "unavailable"
+        used, limit, _ = manager.get_pool_status(db, force_refresh=True)
+        disk = shutil.disk_usage(manager.pool_volume())
+        report["Library quota"] = f"{used} / {limit} GiB"
+        report["Library filesystem"] = f"{disk.free / 1024**3:.2f} GiB free of {disk.total / 1024**3:.2f} GiB"
+        available = max(
+            0,
+            min(
+                limit * 1024**3 - manager._measure_pool_bytes(cached_only=True),
+                disk.free - storage_maintenance.MIN_FREE_BYTES,
+            ),
+        )
+        report["Library headroom (1 GiB disk reserve)"] = f"{available / 1024**3:.2f} GiB"
+        estimate = storage_maintenance.maintain_storage(dry_run=True)
+        report["Eligible for cleanup (estimate)"] = f"{estimate['eligible_bytes'] / 1024**2:.2f} MiB"
+        for label, path in (
+            ("Extracted cover cache", "/saas-data/cover_cache"),
+            ("Import workspace", "/saas-data/download-work"),
+            ("Cache", "/saas-data/cache"),
+            ("Backups", settings.BACKUP_ROOT),
+            ("Staging", settings.DOWNLOADER_STAGING_ROOT),
+        ):
+            report[label] = f"{manager.get_dir_size(path) / 1024**3:.2f} GiB"
+            if os.path.isdir(path) and os.stat(path).st_dev != os.stat(manager.pool_volume()).st_dev:
+                report[label] += f" · separate volume with {shutil.disk_usage(path).free / 1024**3:.2f} GiB free"
+        for item in sorted(os.scandir(manager.DATA_ROOT), key=lambda entry: entry.name):
+            if item.is_dir(follow_symlinks=False):
+                report[f"User data · {item.name}"] = f"{manager.get_dir_size(item.path) / 1024**3:.2f} GiB"
+        try:
+            usage = manager.client.df()
+            report["Docker image layers (host)"] = f"{usage['LayersSize'] / 1024**3:.2f} GiB"
+            cache = sum(entry["Size"] for entry in usage.get("BuildCache") or [] if not entry.get("Shared"))
+            report["Docker build cache (unshared)"] = f"{cache / 1024**3:.2f} GiB"
+        except Exception:
+            report["Docker storage"] = "unavailable"
+        return JSONResponse(report, headers={"Cache-Control": "private, no-store"})
+    except OSError as exc:
+        raise HTTPException(503, "Storage inspection incomplete. Check volume permissions.") from exc
+    finally:
+        _inspection_lock.release()
+
+
 @router.get("/api/system-stats")
 def api_system_stats(
     request: Request,
@@ -851,7 +931,7 @@ def api_system_stats(
 ):
     pool_used, pool_limit, pool_pct = manager.get_pool_status(db, cached_only=True)
     ram = psutil.virtual_memory()
-    disk = shutil.disk_usage("/saas-data")
+    disk = shutil.disk_usage(manager.pool_volume())
     return JSONResponse(
         {
             "cpu_usage": psutil.cpu_percent(interval=None),
@@ -894,7 +974,6 @@ def api_user_statistics(
 
 
 def _run_storage_purge_job(job_id: int):
-    db = database.SessionLocal()
     try:
         operations_service.update_admin_job_progress(
             job_id,
@@ -903,31 +982,18 @@ def _run_storage_purge_job(job_id: int):
             phase="scan",
             progress=10,
         )
-        active_jobs = (
-            db.query(database.DownloadJob.id, database.User.username)
-            .join(database.User, database.User.id == database.DownloadJob.user_id)
-            .filter(database.DownloadJob.status.in_(("pending", "processing", "downloading")))
-            .all()
-        )
-        active_users = {str(username) for _job_id, username in active_jobs if username}
-        active_staging_names = {str(job_id) for job_id, _username in active_jobs if job_id is not None}
-        result = storage_maintenance.purge_stale_storage(
-            staging_roots=(Path(settings.DOWNLOADER_STAGING_ROOT) / "jobs",),
-            users_root=Path(settings.MUSIC_ROOT),
-            protected_usernames=active_users,
-            protected_staging_names=active_staging_names,
-        )
+        result = storage_maintenance.maintain_storage()
         freed_mb = round(result["bytes_freed"] / (1024**2), 2)
         operations_service.update_admin_job_progress(
             job_id,
             status="completed",
-            message=f"Storage cleanup completed: freed {freed_mb} MB",
+            message=f"Storage cleanup completed: removed {freed_mb} MiB · {result['errors']} errors",
             phase="completed",
             progress=100,
             extra={
                 "result": result,
-                "protected_active_users": len(active_users),
-                "protected_active_jobs": len(active_staging_names),
+                "protected_active_users": result["protected_active_users"],
+                "protected_active_jobs": result["protected_active_jobs"],
             },
             finished=True,
         )
@@ -941,8 +1007,6 @@ def _run_storage_purge_job(job_id: int):
             extra={"error": str(exc)},
             finished=True,
         )
-    finally:
-        db.close()
 
 
 @router.post("/system/purge-storage")
@@ -960,7 +1024,7 @@ def purge_storage(background_tasks: BackgroundTasks, admin: database.User = Depe
 
 @router.post("/system/pool-limit")
 async def update_pool_limit(
-    limit_gb: int = Form(...), db: Session = Depends(get_db), admin: database.User = Depends(get_current_admin)
+    limit_gb: int = Form(..., ge=1), db: Session = Depends(get_db), admin: database.User = Depends(get_current_admin)
 ):
     """Actualiza el límite total del Pool"""
     try:
@@ -973,7 +1037,7 @@ async def update_pool_limit(
         else:
             settings.pool_limit_gb = limit_gb
         db.commit()
-        return RedirectResponse(f"/admin/system?msg=Pool limit updated to {limit_gb} GB", status_code=303)
+        return RedirectResponse(f"/admin/system?msg=Pool limit updated to {limit_gb} GiB", status_code=303)
     except Exception as e:
         return RedirectResponse(f"/admin/system?error=Failed to update pool limit: {str(e)}", status_code=303)
 
@@ -1105,6 +1169,12 @@ async def check_updates(
     request: Request, db: Session = Depends(get_db), admin: database.User = Depends(get_current_admin)
 ):
     job_id = operations_service.queue_check_update(admin.username)
+    return RedirectResponse(f"/admin/system/updates/jobs/{job_id}", status_code=303)
+
+
+@router.post("/system/updates/repair")
+async def repair_installation(admin: database.User = Depends(get_current_admin)):
+    job_id = await asyncio.to_thread(operations_service.queue_apply_update, admin.username, repair=True)
     return RedirectResponse(f"/admin/system/updates/jobs/{job_id}", status_code=303)
 
 

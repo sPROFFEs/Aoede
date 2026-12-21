@@ -6,7 +6,7 @@ Aoede is self-hosted software that orchestrates containers and stores credential
 
 Never commit or publicly share:
 
-- `Aoede/.env`;
+- `/opt/saas-data/config/aoede.env` and any local `.env`;
 - `SECRET_KEY`;
 - Cloudflare tunnel tokens;
 - Spotify client secrets;
@@ -32,6 +32,10 @@ Aoede uses this key for authentication-related signing and encryption of stored 
 - Use `COOKIE_SECURE=false` only for trusted plain-HTTP LAN/VPN testing.
 - Web and password-based Subsonic login share failed-attempt restrictions: five failures restrict the source IP for 15 minutes. The username shown in the admin information toast attributes attempts; it does not globally block the account. Restrictions are per process and reset on restart.
 
+
+## Device access
+
+Enable Aoede Connect only on devices you control. Other enabled players signed in to the same account can see and control the current library track. Disable Connect before sharing a device. Device downloads can remain on disk when you sign out. Remove them before handing over a device.
 
 ## TLS
 

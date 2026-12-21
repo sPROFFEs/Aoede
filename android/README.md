@@ -5,5 +5,6 @@ Connect to your Aoede server, listen online or offline, and control playback thr
 - [Installation, updates and device options](../docs/ANDROID.md)
 - [Appearance themes](../docs/THEMES.md)
 - [Security guidance](../docs/SECURITY.md)
+- [Native Android screenshot gallery](https://github.com/sPROFFEs/Aoede/blob/main/docs/SCREENSHOTS.md#native-android-apk)
 
-In the main repository these guides are in the parent `docs/` directory. In the Android source download they are included in this directory.
+The source ZIP includes the guides under `docs/`. Open the [online Android guide](https://github.com/sPROFFEs/Aoede/blob/main/docs/ANDROID.md) for the full images.

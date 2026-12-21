@@ -1,202 +1,66 @@
-# Deployment
+# Deploy Aoede on a home server
 
-Aoede supports three deployment modes. The default repository files are configured for Cloudflare Tunnel.
+| Mode | Address | Requirements |
+|---|---|---|
+| [Cloudflare Tunnel](#cloudflare-tunnel) | Public HTTPS | Cloudflare hostname and tunnel token |
+| [Internal HTTP](#internal-http) | Private network | Trusted LAN or VPN |
+| [Direct HTTPS](#direct-https) | Public HTTPS | DNS, ports 80 and 443, Let's Encrypt |
 
-| Mode | Public access | TLS | Use when |
-|---|---:|---|---|
-| **cloudflared** *(default)* | Yes | Cloudflare edge | You want the simplest remote deployment without exposing a public IP |
-| **internal** | No | None / HTTP | LAN, VPN, development or a trusted private homelab |
-| **domain** | Yes | Let's Encrypt | You own the public endpoint and want direct TLS termination |
+## Cloudflare Tunnel
 
-## How deployment modes are switched
+The repository defaults to this mode. Follow [Installation](INSTALLATION.md) and route the tunnel hostname to `http://nginx:80`. No inbound port forwarding is required.
 
-Project tooling and the in-app updater expect the standard live filenames inside `Aoede/`:
+## Prepare a fresh alternative deployment
 
-```text
-Aoede/docker-compose.yaml
-Aoede/nginx.conf
-Aoede/.env
-```
-
-The alternative deployment modes therefore replace those files instead of using Compose overlays. Templates live in:
-
-```text
-Aoede/deployment-templates/
-├── internal/
-│   ├── README.md
-│   ├── docker-compose.yaml
-│   └── .env.example
-└── domain/
-    ├── README.md
-    ├── docker-compose.yaml
-    ├── nginx.conf
-    └── .env.example
-```
-
-The Cloudflare mode is already present at the standard filenames in a fresh clone.
-
----
-
-## 1. Cloudflare Tunnel — default
+For internal or direct HTTPS, use the [deployment templates](../Aoede/deployment-templates/README.md). Start from a **new checkout**. Run the commands for only one mode. The examples use the default data root. For a running installation, see [Changing modes](#changing-modes).
 
 ```bash
-git clone https://github.com/sPROFFEs/Aoede
+git clone https://github.com/sPROFFEs/Aoede.git
 cd Aoede/Aoede
-cp .env.example .env
-nano .env   # set SECRET_KEY, TUNNEL_TOKEN and DOMAIN
-chmod +x setup.sh && ./setup.sh
+sudo mkdir -p /opt/saas-data/config
 ```
 
-Cloudflare terminates TLS at the edge. Keep:
-
-```dotenv
-COOKIE_SECURE=true
-```
-
-A Cloudflare Tunnel deployment does not require a public IP or inbound port forwarding.
-
-### Sessions
-
-Browser sessions are session cookies by default. Selecting **Remember me** creates a revocable HttpOnly cookie for `REMEMBER_SESSION_DAYS` (30 days by default). Passwords are not stored in the browser.
-
----
-
-## 2. Internal HTTP — LAN / VPN
-
-Use this only on a trusted LAN or behind a VPN such as WireGuard or Tailscale.
+Choose the template with `mode=internal` or `mode=domain` in the same shell.
 
 ```bash
-cd Aoede/Aoede
-cp deployment-templates/internal/docker-compose.yaml docker-compose.yaml
-cp deployment-templates/internal/.env.example .env
-nano .env
-
-docker compose up -d
+mode=internal  # change to domain for direct HTTPS
+cp "deployment-templates/$mode/docker-compose.yaml" docker-compose.yaml
+if [ "$mode" = domain ]; then cp deployment-templates/domain/nginx.conf nginx.conf; fi
+config=/opt/saas-data/config/aoede.env
+sudo test -e "$config" || sudo install -m 600 -o "$(id -u)" -g "$(id -g)" "deployment-templates/$mode/.env.example" "$config"
+ln -s "$config" .env
+nano "$config"
 ```
 
-The critical setting is:
+Set a unique [secret key](CONFIGURATION.md#generating-a-strong-secret_key) on first install. Set `DOMAIN`, `ALLOWED_HOSTS` and `CORS_ORIGINS` to match the server address. The setup script uses the prepared runtime file. Check your settings before running it.
 
-```dotenv
-COOKIE_SECURE=false
-```
+## Internal HTTP
 
-Then open:
+Complete the preparation above with `mode=internal`. Set `COOKIE_SECURE=false` for plain HTTP. Use a private hostname or IP address and include the actual HTTP origin. Run `bash setup.sh`, create an admin and open `http://<host-ip>/`. Keep this endpoint private. HTTP sends traffic unencrypted, and some browser features require a secure origin.
 
-```text
-http://<host-ip>/
-```
+## Direct HTTPS
 
-> [!WARNING]
-> Never expose the internal HTTP mode directly to the public internet. There is no TLS, so traffic and session cookies can be observed by anyone on the network path.
-
-If login loops back to the login page, verify `COOKIE_SECURE=false` and restart the concierge service.
-
----
-
-## 3. Own domain + Let's Encrypt
-
-Use this mode when you have:
-
-1. A registered domain.
-2. A DNS A record pointing the Aoede hostname to the host's public IP.
-3. Ports **80** and **443** forwarded to the host.
-4. No conflicting service already bound to those ports.
-
-### Copy the domain template
+Prepare with `mode=domain`. Point the DNS record to your public IP, forward TCP ports 80 and 443, set `COOKIE_SECURE=true` and use the exact DNS hostname for `DOMAIN`. Keep port 80 free for the first certificate. Replace the sample email and domain below before running the commands.
 
 ```bash
-cd Aoede/Aoede
-cp deployment-templates/domain/docker-compose.yaml docker-compose.yaml
-cp deployment-templates/domain/nginx.conf nginx.conf
-cp deployment-templates/domain/.env.example .env
-nano .env
-```
-
-Set the required values, including:
-
-```dotenv
-SECRET_KEY=...
-DOMAIN=aoede.example.com
-ACME_EMAIL=you@example.com
-ALLOWED_HOSTS=...
-COOKIE_SECURE=true
-```
-
-### Initial certificate acquisition
-
-The renewal service handles later renewals, but the first certificate must be issued once.
-
-A straightforward standalone flow is:
-
-```bash
-docker compose down 2>/dev/null || true
-
-docker run --rm \
-  -p 80:80 \
+docker run --rm -p 80:80 \
   -v aoede_certbot_etc:/etc/letsencrypt \
   -v aoede_certbot_www:/var/www/certbot \
-  certbot/certbot certonly --standalone \
-    --non-interactive --agree-tos \
-    --email "<your-email>" \
-    -d "<your-domain>"
-
-docker compose up -d
+  certbot/certbot certonly --standalone --non-interactive --agree-tos \
+  --email you@example.com -d music.example.com
+bash setup.sh
 ```
 
-The template also documents a webroot option when nginx is already running.
-
-### Certificate renewal
-
-The Certbot service checks for renewal every 12 hours. Nginx still needs to reload to start serving a renewed certificate. A host cron entry can do that once a day:
+Create your administrator and open the HTTPS address. The Certbot container checks for renewal every 12 hours. Reload nginx after renewal. For example, schedule this daily on the host using the absolute directory containing `docker-compose.yaml`.
 
 ```cron
-0 4 * * * cd /path/to/Aoede && /usr/bin/docker compose exec nginx nginx -s reload
+0 4 * * * cd /path/to/repo/Aoede && /usr/bin/docker compose exec -T nginx nginx -s reload
 ```
 
-After you have confirmed successful renewals, you can consider enabling HSTS in the domain nginx configuration.
+## Changing modes
 
----
+1. [Back up the server](BACKUP-RESTORE.md), including the working Compose, nginx and runtime environment files. Keep the existing `SECRET_KEY`.
+2. Stop the old stack with `docker compose down`. Select the new template and adjust your existing environment. When leaving direct HTTPS, restore the default nginx configuration from your matching checkout. For Tunnel, also restore the default Compose file.
+3. Check DNS, TLS and cookie settings, then run `docker compose config --quiet` and `docker compose up -d --build`. Verify sign-in, library access and playback.
 
-## Migrating between modes
-
-User data is stored outside the Compose file under `/opt/saas-data`, so switching deployment mode does not inherently delete your library, users, playlists or database.
-
-Recommended sequence:
-
-```bash
-docker compose down
-# copy the new template files over the live files
-# edit .env for the new mode
-docker compose up -d
-```
-
-To return to the shipping Cloudflare files, restore the tracked `docker-compose.yaml` and `nginx.conf`, then configure `TUNNEL_TOKEN` and `COOKIE_SECURE=true` again.
-
-## Deployment troubleshooting
-
-### Internal mode login loop
-
-`COOKIE_SECURE` is probably still `true`. Set it to `false` for plain HTTP and restart the stack.
-
-### Certbot rate limit while testing
-
-Use Let's Encrypt staging while debugging issuance so repeated tests do not consume the production attempt quota.
-
-### Certificate renewed but browser still sees the old certificate
-
-Reload nginx:
-
-```bash
-docker compose exec nginx nginx -s reload
-```
-
-### Custom deployment files after updates
-
-The updater operates against the live standard filenames. If `git pull` creates conflicts in `docker-compose.yaml` or `nginx.conf`, resolve them while keeping the intended deployment mode, or copy the chosen template over the live files again.
-
-## Related guides
-
-- [Installation](INSTALLATION.md)
-- [Configuration](CONFIGURATION.md)
-- [Security](SECURITY.md)
-- [Troubleshooting](TROUBLESHOOTING.md)
+**Updates can overwrite tracked Compose and nginx files.** Keep customizations outside the checkout and review the [manual update procedure](ADMINISTRATION.md#cli-update) before upgrading a non-default deployment.

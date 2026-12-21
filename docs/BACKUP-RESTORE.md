@@ -4,37 +4,23 @@ A reliable Aoede backup should protect both persistent application data and the 
 
 ## In-app rotating backups
 
-The System Monitor manages two rotating slots:
+Use **System Monitor → Backups** to schedule or create a backup. The two slots are **current** and **previous**. The archive includes the Concierge database and, when available, the runtime environment, per-user listening databases, mix caches and Wrapped summary database.
 
-- `current`
-- `previous`
+> [!IMPORTANT]
+> In-app archives **exclude the music pool**, full Navidrome data and Docker volumes. Keep a separate host backup. Treat the archives as secrets.
 
-Use these before risky application changes or updates when available.
+To recover a slot, open **System Monitor → Backups**, check the slot date and select **Restore**. This overwrites the live database and configuration. Preserve a separate copy first. After the job completes, restart the affected services and verify sign-in and library access.
 
 ## Host-level backup
 
-At minimum, preserve:
-
-```text
-/opt/saas-data/
-/path/to/repo/Aoede/.env
-```
-
-Example archive command:
-
-```bash
-sudo tar -czf aoede-backup.tar.gz \
-  /opt/saas-data \
-  /path/to/repo/Aoede/.env
-```
-
-If you changed `HOST_DATA_ROOT`, back up that configured path instead of `/opt/saas-data`.
+1. Choose a maintenance window and ensure no downloads, imports or updates are in progress. Stop writes, including those from individual user instances, or use a consistent storage snapshot.
+2. Copy the full data root (default `/opt/saas-data`), including `pool/`, `users/` and `config/aoede.env`. Keep the original `SECRET_KEY` for saved provider credentials. Back up any separate local `.env`, Compose and nginx files.
+3. Include external databases and Docker volumes separately where applicable. For example, the downloader state and direct HTTPS certificates live outside the default data root.
+4. Preserve file ownership and permissions. Store an encrypted copy off the server and test recovery.
 
 ## Why `.env` matters
 
-`SECRET_KEY` is not disposable configuration. It participates in signing/encryption behavior, including stored provider credentials. A data backup without the matching environment may not be sufficient for a clean recovery.
-
-Protect backup archives as secrets.
+The installer normally links `.env` to the runtime file. Copying a symlink alone does not preserve the underlying configuration.
 
 ## Restore procedure
 
@@ -53,22 +39,14 @@ Example:
 cd /path/to/repo/Aoede
 docker compose down
 
-# restore /opt/saas-data and .env from your backup
+# Restore the data root, runtime configuration and any external volumes here
 
 docker compose up -d
 ```
 
 ## Permissions
 
-If restored data has ownership problems, the project troubleshooting guidance uses:
-
-```bash
-sudo chown -R 1000:1000 /opt/saas-data
-sudo find /opt/saas-data -type d -exec chmod 750 {} +
-sudo find /opt/saas-data -type f -exec chmod 640 {} +
-```
-
-Only apply permission changes when they match the user/group expectations of your deployment.
+Verify restored owners and modes against the original backup. Different services use different accounts. Check that the library, user data and staging paths are accessible to their respective services.
 
 ## Recommended policy
 

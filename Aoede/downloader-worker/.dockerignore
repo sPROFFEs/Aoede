@@ -1,0 +1,5 @@
+*
+!requirements*.txt
+!entrypoint.sh
+!worker.py
+!auth_browser.py

@@ -4,20 +4,9 @@ Aoede configuration is split between host-level environment variables and provid
 
 ## Environment file
 
-The default template is:
+The [installer](INSTALLATION.md) reads `/opt/saas-data/config/aoede.env`. On first use it creates this file from [the default template](../Aoede/.env.example) and links the stack’s `.env` to it if that path is free. If you already have a separate `.env`, check which file Compose uses before making changes. Never commit either file.
 
-```text
-Aoede/.env.example
-```
-
-Create the live file with:
-
-```bash
-cd Aoede/Aoede
-cp .env.example .env
-```
-
-Never commit the resulting `.env`.
+For the supplied stack, keep the default data root. A custom root also needs matching host mounts, setup paths and importer settings. See [Deployment](DEPLOYMENT.md) for private networks and direct TLS.
 
 ## Core environment variables
 
@@ -36,7 +25,9 @@ Never commit the resulting `.env`.
 | `DATABASE_URL` | empty | Optional explicit SQLAlchemy database URL override. |
 | `NAVIDROME_IMAGE` | `deluan/navidrome:latest` | Navidrome image used for user instances. |
 | `NAVIDROME_REVERSE_PROXY_WHITELIST` | `127.0.0.1/32,::1/128,172.20.0.5/32` | Only Concierge may assert the Navidrome user header. Adapt to custom networking; recreate existing user containers to change their environment. |
-| `CONCURRENT_DOWNLOADS` | `3` | Maximum concurrent downloads per user. |
+| `DOWNLOADER_WORKER_URL` | `http://downloader:8081` | Internal worker address used by Concierge. |
+| `DOWNLOADER_WORKER_EXECUTION_TIMEOUT_SECONDS` | `2400` | Worker execution limit in seconds. |
+| `CONCURRENT_DOWNLOADS` | `3` | Concurrent download limit in Concierge and the worker. |
 | `DOWNLOADER_PIDS_LIMIT` | `1024` | Container process/thread limit shared by downloads and the verification browser. Recreate the downloader after changing it. |
 | `AUTH_BROWSER_STARTUP_TIMEOUT` | `30` | Total verification-browser startup deadline in seconds (5–120), including the first profile initialization. Pass the same value to downloader and Concierge. |
 | `POOL_STATUS_CACHE_TTL_SECONDS` | `60` | Shared-pool status cache TTL. |
@@ -45,7 +36,7 @@ Never commit the resulting `.env`.
 | `COMPOSE_ENV_FILE` | `/saas-data/config/aoede.env` | Compose environment path used by update/setup workflows. |
 | `RUNTIME_ENV_FILE` | `/run/aoede/.env` | Runtime environment path used by backup/restore. |
 | `BACKUP_SCHEDULER_POLL_SECONDS` | `60` | Admin backup scheduler polling interval. |
-| `UPDATE_SOURCE_REPO_URL` | `https://github.com/sPROFFEs/Aoede` | Repository checked for application updates. The former official `sPROFFEs/Navipod` URL is automatically migrated to Aoede; custom forks are preserved. |
+| `UPDATE_SOURCE_REPO_URL` | `https://github.com/sPROFFEs/Aoede` | Repository checked for server updates. |
 | `UPDATE_SOURCE_BRANCH` | `main` | Update source branch. |
 | `UPDATE_MANAGED_SERVICES` | `concierge nginx tunnel` | Services recreated by the updater. |
 | `COOKIE_SECURE` | `true` | Use secure cookies for HTTPS deployments; `false` only for trusted local HTTP. |
@@ -55,7 +46,7 @@ Never commit the resulting `.env`.
 | `PROXY_IMAGE_MAX_BYTES` | `5242880` | Maximum proxied image size. |
 | `PROXY_IMAGE_TIMEOUT_SECONDS` | `8` | Proxied image fetch timeout. |
 | `PROXY_IMAGE_ALLOWED_CONTENT_TYPES` | image MIME list | Allowed image types for the proxy. |
-| `TUNNEL_TOKEN` | optional | Cloudflare Tunnel token. |
+| `TUNNEL_TOKEN` | Tunnel mode only | Cloudflare Tunnel token. |
 
 Deployment templates can add mode-specific variables such as `ACME_EMAIL`.
 
@@ -72,7 +63,7 @@ openssl rand -hex 48
 
 ## Provider settings
 
-Open **Settings → Engine** after login.
+Use **Settings → Integrations** for metadata and **Settings → YouTube authentication** for cookies. Administrators manage lossless sessions in [Download Manager](ADMINISTRATION.md#download-manager).
 
 ### YouTube
 
@@ -114,10 +105,10 @@ An incorrect value in internal HTTP mode commonly causes a login loop because br
 
 ## Restart after changes
 
-Environment changes normally require recreating or restarting the relevant services:
+From the Compose directory, apply the edited runtime file by recreating affected services.
 
 ```bash
-docker compose up -d
+docker compose --env-file /opt/saas-data/config/aoede.env up -d
 ```
 
 For diagnosis:

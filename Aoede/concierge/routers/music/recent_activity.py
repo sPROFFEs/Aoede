@@ -32,7 +32,7 @@ class RecentMixRequest(BaseModel):
 
 
 @router.get("/api/recent-activity")
-async def get_recent_activity(request: Request, db: Session = Depends(get_db)):
+def get_recent_activity(request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -41,7 +41,7 @@ async def get_recent_activity(request: Request, db: Session = Depends(get_db)):
 
 
 @router.post("/api/recent-activity/playlist")
-async def track_recent_playlist(req: RecentPlaylistRequest, request: Request, db: Session = Depends(get_db)):
+def track_recent_playlist(req: RecentPlaylistRequest, request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -51,7 +51,7 @@ async def track_recent_playlist(req: RecentPlaylistRequest, request: Request, db
 
 
 @router.post("/api/recent-activity/radio")
-async def track_recent_radio(req: RecentRadioRequest, request: Request, db: Session = Depends(get_db)):
+def track_recent_radio(req: RecentRadioRequest, request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -61,7 +61,7 @@ async def track_recent_radio(req: RecentRadioRequest, request: Request, db: Sess
 
 
 @router.post("/api/recent-activity/mix")
-async def track_recent_mix(req: RecentMixRequest, request: Request, db: Session = Depends(get_db)):
+def track_recent_mix(req: RecentMixRequest, request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -71,7 +71,7 @@ async def track_recent_mix(req: RecentMixRequest, request: Request, db: Session 
 
 
 @router.delete("/api/recent-activity/mix/{mix_key}")
-async def remove_recent_mix(mix_key: str, request: Request, db: Session = Depends(get_db)):
+def remove_recent_mix(mix_key: str, request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -81,7 +81,7 @@ async def remove_recent_mix(mix_key: str, request: Request, db: Session = Depend
 
 
 @router.delete("/api/recent-activity/playlist/{playlist_id}")
-async def remove_recent_playlist(playlist_id: int, request: Request, db: Session = Depends(get_db)):
+def remove_recent_playlist(playlist_id: int, request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -91,7 +91,7 @@ async def remove_recent_playlist(playlist_id: int, request: Request, db: Session
 
 
 @router.delete("/api/recent-activity/radio/{radio_id}")
-async def remove_recent_radio(radio_id: str, request: Request, db: Session = Depends(get_db)):
+def remove_recent_radio(radio_id: str, request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)

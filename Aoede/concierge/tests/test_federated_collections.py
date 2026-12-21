@@ -166,7 +166,11 @@ def test_cross_node_collaboration_and_audio(nodes):
             assert host.query(database.FederatedPlaylistCollaborator).count() == 1
             detail = (await editor.get(base)).json()
             assert detail["is_editable"] and not detail["is_owner"] and detail["kind"] == "album"
+            local = await editor.get("/api/playlists?scope=local")
+            assert local.headers["X-Aoede-Remote"] == "1"
+            remote_rows = (await editor.get("/api/playlists?scope=remote")).json()
             shared = (await editor.get("/api/playlists")).json()
+            assert local.json() + remote_rows == shared
             assert any(pl["id"] == f"fed_1_{album.id}" for pl in shared)
             member_list = (await owner.get(f"/api/playlists/{album.id}/collaborators")).json()
             assert member_list["members"][0]["profile_key"] == remote["profile_key"]

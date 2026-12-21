@@ -218,6 +218,20 @@ async def get_job_status(job_id: int, access: str | None = Query(default=None)):
     return JSONResponse(job)
 
 
+@app.post("/internal/update/apply/repair")
+async def internal_repair(payload: ApplyUpdatePayload, authorization: str | None = Header(default=None)):
+    _require_internal_auth(authorization)
+    asyncio.create_task(
+        asyncio.to_thread(
+            operations_service.run_apply_update_job_from_updater,
+            payload.job_id,
+            payload.triggered_by,
+            repair=True,
+        )
+    )
+    return {"status": "accepted", "job_id": payload.job_id}
+
+
 @app.post("/internal/update/apply")
 async def internal_apply_update(payload: ApplyUpdatePayload, authorization: str | None = Header(default=None)):
     _require_internal_auth(authorization)

@@ -19,13 +19,15 @@ def purge_expired_cache_files() -> int:
     removed = metadata_cache.purge_expired()
 
     for cache_dir in CACHE_DIRS:
-        if not os.path.isdir(cache_dir):
+        if not os.path.isdir(cache_dir) or os.path.islink(cache_dir):
             continue
 
         for root, _, files in os.walk(cache_dir):
             for filename in files:
                 path = os.path.join(root, filename)
                 try:
+                    if os.path.islink(path):
+                        continue
                     if filename.endswith(".json"):
                         expires_at = _read_expires_at(path)
                         if expires_at is not None and expires_at <= now:

@@ -8,86 +8,34 @@ Aoede can import online albums/playlists through the web app, or move an existin
 2. Select a result to preview its ordered songs, unavailable entries, name, and collection type.
 3. Choose **Album** or **Playlist**, optionally change the name, and select **Import**.
 
-Aoede creates a private collection owned by the signed-in user. Songs are downloaded into the shared pool using the existing downloader, or reused when already available. Before downloading, imports match the source ID or normalized artist/title/version against existing pool songs, including songs downloaded from another provider. Missing files are downloaded again rather than reused as broken tracks; live, remix and other recognized versions remain distinct. The collection keeps source order and repeated songs; it appears in **Your Library → Albums** or **Playlists**, without merging other songs that happen to carry the same album tag. Albums support the same playback, editing, covers, sharing, collaboration, and offline downloads as playlists. A curated album does not change the tags of songs already in the pool.
+Aoede creates a private collection under your account, preserving track order and intentional repeats. Matching audio is reused from the shared pool. The collection's name and type do not change the original tags.
 
-Imports support up to **500 source entries**, with at most **500 active downloads per importing user**. Unavailable/private/deleted entries are reported in the preview and skipped. Failed downloads leave the collection intact: open its **Downloads** button and retry the failed songs. Retries keep their original positions. Reordering is disabled while songs are being imported and becomes available once the active jobs finish. Interrupted jobs are marked failed after a server restart and can be retried.
+- Import up to **500 entries**, subject to the per-user limit of **500 active downloads**. Unavailable entries are skipped. Monitor each collection separately in **Downloads**.
+- Retry failed songs before reordering to keep their original positions. Songs retried after a manual reorder may be appended.
+- A public link can still return only the title, cover or a partial track list. Check the preview and make sure the complete collection is available to the server. YouTube collections must be visible without signing in. Check provider settings for credential or rate-limit errors.
 
-Spotify collection lookup uses the Spotify credentials in **Settings**. Requests include the **ES** market, matching the existing Spotify artist/recommendation catalogue, so client-credentials requests do not incorrectly treat every song as unavailable. Both modern `items` and legacy `tracks` responses and their pagination endpoints are supported; metadata-only track summaries are followed by the dedicated tracks request.
-
-Spotify may return a playlist's name and artwork while withholding its songs, even for a public playlist. When the API denies collection access or omits the track list, Aoede attempts Spotify's anonymous public web/embed metadata. It checks the collection identity and full published entry count, preserves source order and repeated songs, and never sends the Spotify API token or cookies to public pages. Private/unpublished collections and shortened public previews cannot be imported through this fallback; the preview explains the limitation instead of creating an incomplete or empty collection. Bad credentials, rate limits and provider outages retain their own errors. See [Spotify's February 2026 migration guide](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide).
-
-This is a backend fix: update the Aoede server; the current web app, Android APK and desktop wrappers use the same resolver. YouTube imports require a playlist/album visible to the server without signing in.
-
-Collection searches are cached for an hour and previews for ten minutes. Turning off **Albums / Playlists** returns to ordinary song search without issuing collection searches.
-
-If you reorder a partially failed import before retrying it, a retried song whose original position is occupied is appended to preserve your edits. Retry failed songs before reordering to retain the source structure exactly.
+![Preview an album or playlist before importing tracks](images/screenshots/desktop-glass-import.webp)
 
 ## Import local files
 
 > [!WARNING]
-> The importer **moves** supported audio files into the Aoede pool. Do not point it at your only copy of a library until you have verified your backup strategy.
+> The shell importer **moves audio files** to `import_stage` and removes empty directories before it calls the database importer. Even `--dry-run` performs this staging step. Back up the originals and test with a separate copy of a small folder.
 
-## Basic import
-
-Run from the repository root:
+Start the server and run this from the **repository root**, one level above the Compose directory.
 
 ```bash
-./import_music.sh /path/to/your/music
+bash import_music.sh /path/to/copy-of-music
 ```
 
-To enrich missing artwork/metadata using providers configured in Aoede:
+The script uses `sudo` for staging and runs the importer in Concierge. It defaults to `/opt/saas-data`. If you customized the mount, export the matching `HOST_DATA_ROOT` in the shell first. Check disk space and inspect any previous staging files before retrying an interrupted run.
 
-```bash
-./import_music.sh /path/to/your/music --enrich
-```
+| Option | Effect |
+|---|---|
+| `--enrich` | Look up missing covers and metadata using [configured providers](CONFIGURATION.md#provider-settings). |
+| `--workers N` | Set the number of concurrent enrichment workers. |
+| `--verbose` | Show per-track details. |
+| `--dry-run` | Preview database import **after** the files have moved. |
 
-## What the importer does
+Local imports populate the shared pool. They do not create a personal playlist. Search for a few tracks in the library before importing the next folder.
 
-- Recursively scans supported audio formats.
-- Moves tracks into the shared pool under an artist/album structure.
-- Reads tags using Mutagen.
-- Registers tracks in the Aoede database.
-- Saves embedded cover artwork to the cover cache.
-- Can fetch missing artwork/metadata from configured providers when `--enrich` is used.
-- Detects duplicates using hash/fingerprint information and skips/reuses them as appropriate.
-
-Supported extensions documented by the project include:
-
-```text
-mp3  m4a  flac  wav  ogg  opus  aac  wma
-```
-
-The shared pool is stored under the configured `HOST_DATA_ROOT` (default `/opt/saas-data`).
-
-## Important behavior
-
-Imported tracks become available to users through Aoede's library/search flows. Bulk import does not automatically create personal playlists or assign the imported tracks to one specific user.
-
-## Useful flags
-
-```text
---enrich
---dry-run
---workers N
---verbose
-```
-
-For the currently installed script's full option list:
-
-```bash
-./import_music.sh --help
-```
-
-## Before a large import
-
-1. Back up the source collection.
-2. Confirm free disk space under the Aoede data root.
-3. Run a dry run first.
-4. Configure Spotify and/or Last.fm if you want enrichment.
-5. Start with a small representative folder before migrating everything.
-
-## Related guides
-
-- [Configuration](CONFIGURATION.md)
-- [Backup & Restore](BACKUP-RESTORE.md)
-- [Troubleshooting](TROUBLESHOOTING.md)
+[Backup and restore](BACKUP-RESTORE.md) · [Troubleshooting](TROUBLESHOOTING.md)

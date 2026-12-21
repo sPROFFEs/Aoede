@@ -25,3 +25,20 @@ async def gather_named(
             continue
         results[name] = value
     return results
+
+
+async def shared_read(tasks, key, read, *args, **kwargs):
+    """Coalesce concurrent reads, without letting one client cancel other waiters."""
+    key = (asyncio.get_running_loop(), key)
+    task = tasks.get(key)
+    if task is None:
+        task = asyncio.create_task(read(*args, **kwargs))
+        tasks[key] = task
+
+        def done(finished):
+            tasks.pop(key, None)
+            if not finished.cancelled():
+                finished.exception()
+
+        task.add_done_callback(done)
+    return await asyncio.shield(task)

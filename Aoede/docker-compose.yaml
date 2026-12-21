@@ -6,8 +6,15 @@ networks:
       config:
         - subnet: 172.20.0.0/16
 
+x-aoede-logging: &aoede-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   downloader:
+    logging: *aoede-logging
     build: ./downloader-worker
     init: true
     container_name: aoede_downloader
@@ -53,6 +60,7 @@ services:
       - navidrome-net
 
   tunnel:
+    logging: *aoede-logging
     image: cloudflare/cloudflared:latest
     command: tunnel run
     restart: unless-stopped
@@ -62,6 +70,7 @@ services:
       - navidrome-net
 
   concierge:
+    logging: *aoede-logging
     build: ./concierge
     container_name: concierge
     user: root
@@ -125,6 +134,7 @@ services:
         ipv4_address: 172.20.0.5
 
   updater:
+    logging: *aoede-logging
     build:
       context: ./concierge
       dockerfile: Dockerfile.updater
@@ -151,6 +161,7 @@ services:
       - CHECK_INTERVAL_MINUTES=${CHECK_INTERVAL_MINUTES:-30}
       - IDLE_THRESHOLD_MINUTES=${IDLE_THRESHOLD_MINUTES:-30}
       - HOST_DATA_ROOT=${HOST_DATA_ROOT:-/opt/saas-data}
+      - COMPOSE_UPDATE_TIMEOUT_SECONDS=${COMPOSE_UPDATE_TIMEOUT_SECONDS:-2400}
       - APP_SOURCE_ROOT=${APP_SOURCE_ROOT:-/workspace}
       - COMPOSE_ENV_FILE=${COMPOSE_ENV_FILE:-/saas-data/config/aoede.env}
       - RUNTIME_ENV_FILE=${RUNTIME_ENV_FILE:-/run/aoede/.env}
@@ -170,6 +181,7 @@ services:
         ipv4_address: 172.20.0.7
 
   nginx:
+    logging: *aoede-logging
     image: nginx:latest
     container_name: aoede_nginx
     restart: unless-stopped

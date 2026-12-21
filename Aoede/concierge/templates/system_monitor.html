@@ -63,8 +63,17 @@
         <h2>Clients · requests since startup</h2>
         {% for client, count in metrics.clients %}<p>{{ client }} · {{ count }}</p>{% endfor %}
         <h2>Federation</h2>
-        {% for peer in peers %}<p style="overflow-wrap:anywhere">{{ peer.name }} · {{ peer.status }} · {{ peer.latency if peer.latency is not none else '—' }} ms · Last seen {{ peer.last or 'never' }} UTC{% if peer.error %} · Last probe failed{% endif %}</p>
+        {% for peer in peers %}<p style="overflow-wrap:anywhere">{{ peer.name }} · {{ peer.status }} · {{ peer.latency if peer.latency is not none else '—' }} ms · Last seen {{ peer.last or 'never' }} UTC · Last sync {{ peer.synced or 'never' }} UTC{% if peer.error %} · Last probe failed{% endif %}</p>
         {% else %}<p>No enabled peers.</p>{% endfor %}
+        <h3>Response headers · slowest P95</h3>
+        <p>Last 256 requests per route, in milliseconds.</p>
+        {% for item in metrics.latencies %}
+        <p style="overflow-wrap:anywhere">{{ item.route }} · {{ item.count }} samples · P50 {{ item.p50 }} · P95 {{ item.p95 }} · P99 {{ item.p99 }}</p>
+        {% endfor %}
+        <h3>Deployment and storage</h3>
+        <p>Directory sizes are estimates. Host Docker storage may share the library volume. Do not add these figures together.</p>
+        <button type="button" class="monitor-secondary" id="inspect-installation">Check files and measure storage</button>
+        <div id="installation-results" role="status" style="white-space:pre-line;overflow-wrap:anywhere"></div>
     </section>
     {% endif %}
 
@@ -91,12 +100,12 @@
 
         <article class="monitor-card">
             <div class="monitor-card-header">
-                <div class="monitor-card-label">Storage pool</div>
+                <div class="monitor-card-label">Library quota</div>
                 <i data-lucide="hard-drive"></i>
             </div>
             <div class="monitor-card-value"><strong id="pool-value">{{ pool.percent }}</strong><span>%</span></div>
-            <div class="monitor-card-label" id="pool-sub">{{ pool.used }}GB used of {{ pool.limit }}GB</div>
-            <div class="monitor-card-label" id="monitor-free-space" role="status">{{ stats.disk_free }} GiB free on disk{% if stats.disk_free < 1 %} · Low space{% endif %}</div>
+            <div class="monitor-card-label" id="pool-sub">{{ pool.used }} GiB used of {{ pool.limit }} GiB</div>
+            <div class="monitor-card-label" id="monitor-free-space" role="status">{{ stats.disk_free }} GiB free on library volume{% if stats.disk_free < 1 %} · Low space{% endif %}</div>
             <div class="monitor-progress"><span id="pool-bar" style="width: {{ pool.percent }}%; background: {% if pool.percent > 90 %}var(--monitor-red){% else %}var(--monitor-blue){% endif %};"></span></div>
         </article>
     </section>
@@ -197,14 +206,14 @@
                 <form action="/admin/system/pool-limit" method="post" class="monitor-pool-form">
                     <div class="monitor-pool-form-row">
                         <div class="monitor-field">
-                            <label for="pool-limit-input">Pool limit (GB)</label>
-                            <input id="pool-limit-input" class="monitor-input" type="number" name="limit_gb" value="{{ pool.limit }}" required>
+                            <label for="pool-limit-input">Pool limit (GiB)</label>
+                            <input id="pool-limit-input" class="monitor-input" type="number" name="limit_gb" min="1" value="{{ pool.limit }}" required>
                         </div>
                         <div class="monitor-field-action">
                             <button type="submit" class="monitor-primary"><i data-lucide="save"></i><span>{{ _("admin.apply_button") }}</span></button>
                         </div>
                     </div>
-                    <div class="monitor-field-help">Sets the shared disk cap for the central media pool.</div>
+                    <div class="monitor-field-help">Only music in the shared library counts toward this limit. Check Diagnostics for recoverable space and actual disk capacity.</div>
                 </form>
                 <form action="/admin/system/purge-storage" method="post" class="monitor-form" data-confirm="{{ _('monitor.purge_confirm') }}" data-title="Purge storage residue">
                     <button type="submit" class="monitor-warning"><i data-lucide="trash-2"></i><span>{{ _("monitor.purge_trash") }}</span></button>
@@ -220,6 +229,9 @@
                 <p>Checks GitHub main and compares the running revision without depending on the local checkout for read-only status.</p>
             </div>
             <div class="monitor-actions">
+                <form action="/admin/system/updates/repair" method="post" class="monitor-form" data-confirm="Rebuild the backend and downloader from installed files? This interrupts playback and running downloads. Git and the database schema will stay unchanged." data-title="Repair installation">
+                    <button type="submit" class="monitor-secondary">Repair installation</button>
+                </form>
                 <form action="/admin/system/updates/check" method="post" class="monitor-form">
                     <button type="submit" class="monitor-secondary"><i data-lucide="refresh-cw"></i><span>Check for Updates</span></button>
                 </form>

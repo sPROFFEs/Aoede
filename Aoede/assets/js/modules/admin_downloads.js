@@ -40,6 +40,14 @@ function applyProviderState(root, provider) {
     state.textContent = String(provider.status || 'unknown').replaceAll('_', ' ');
     state.className = `download-provider-state ${provider.status || 'unknown'}`;
   }
+  const health = card.querySelector('[data-session-health]');
+  const session = provider.session_health;
+  if (health)
+    health.textContent = session?.failures
+      ? 'Refresh failed · retry after ' + new Date(session.retry_at * 1000).toLocaleTimeString()
+      : session?.last_renewal
+        ? 'Renewed ' + session.last_renewal
+        : '';
   if (expiry) expiry.textContent = formatExpiry(provider.expires_at);
   if (hostVerification) hostVerification.hidden = Boolean(provider.connected);
   if (disconnect) disconnect.hidden = !provider.connected;

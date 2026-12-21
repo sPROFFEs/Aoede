@@ -153,7 +153,7 @@ def test_mobile_quota_can_read_stale_cache_without_scanning_and_refresh_after_re
     context = dict(
         os=os,
         time=time,
-        DATA_ROOT="/saas-data/users",
+        POOL_ROOT="/saas-data/pool",
         _pool_status_lock=Lock(),
         _pool_status_cache=cache,
         settings=SimpleNamespace(POOL_STATUS_CACHE_TTL_SECONDS=60),
@@ -162,7 +162,7 @@ def test_mobile_quota_can_read_stale_cache_without_scanning_and_refresh_after_re
     exec(compile(ast.Module(body=[measure], type_ignores=[]), "pool-measure", "exec"), context)
     measure = context["_measure_pool_bytes"]
     assert measure(cached_only=True) == 0 and not scans
-    cache.update(measure_root="/saas-data", used_bytes=12)
+    cache.update(measure_root="/saas-data/pool", used_bytes=12)
     assert measure(cached_only=True) == 12 and not scans  # Even an expired cache avoids disk IO.
 
     async def check():
@@ -176,7 +176,7 @@ def test_mobile_quota_can_read_stale_cache_without_scanning_and_refresh_after_re
         assert sent == ["http.response.start", "http.response.body"]
 
     asyncio.run(check())
-    assert scans == ["/saas-data"] and measure(cached_only=True) == 42
+    assert scans == ["/saas-data/pool"] and measure(cached_only=True) == 42
     assert measure() == 42 and len(scans) == 1
 
 

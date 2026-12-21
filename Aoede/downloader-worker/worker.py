@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import importlib.metadata
 import json
 import logging
@@ -52,6 +53,24 @@ SPOTIFLAC_SESSION_LOCKS = {provider: threading.Lock() for provider in SPOTIFLAC_
 SPOTIFLAC_PENDING_AUTH: dict[str, dict[str, str | float]] = {}
 SPOTIFLAC_AUTH_CALLBACK_TTL_SECONDS = 300
 SPOTIFLAC_RETRY_AFTER: dict[str, float] = {}
+SESSION_HEALTH: dict[str, dict] = {}
+
+
+def _session_failed(provider, *, idle=False):
+    health = SESSION_HEALTH.setdefault(provider, {})
+    failures = min(7, health.get("failures", 0) + 1)
+    base = SPOTIFLAC_SESSION_REFRESH_INTERVAL_SECONDS if idle else 60
+    delay = min(3600, base * 2 ** (failures - 1))
+    SPOTIFLAC_RETRY_AFTER[provider] = time.monotonic() + delay
+    health.update(failures=failures, retry_at=int(time.time()) + delay)
+
+
+def _session_ok(provider, renewed=False):
+    health = SESSION_HEALTH.setdefault(provider, {})
+    health.update(failures=0, retry_at=None)
+    if renewed:
+        health["last_renewal"] = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    SPOTIFLAC_RETRY_AFTER.pop(provider, None)
 
 
 class DownloadRequest(BaseModel):
@@ -261,6 +280,7 @@ def _spotiflac_provider_status(provider: str) -> dict:
         "connected": bool(client.authenticated),
         "expires_at": client.expires_at,
         "refresh_after": client.refresh_after,
+        "session_health": SESSION_HEALTH.get(provider, {}).copy(),
         "capabilities": list(client.capabilities or []),
     }
 
@@ -325,7 +345,7 @@ def _disconnect_marker(provider: str) -> Path:
 
 def _manual_connection_succeeded(provider: str) -> None:
     _disconnect_marker(provider).unlink(missing_ok=True)
-    SPOTIFLAC_RETRY_AFTER.pop(provider, None)
+    _session_ok(provider, renewed=True)
     SPOTIFLAC_PENDING_AUTH.pop(provider, None)
 
 
@@ -341,7 +361,8 @@ async def _prepare_spotiflac_session(provider: str, *, allow_start: bool) -> boo
         client = _spotiflac_client(provider)
         try:
             async with asyncio.timeout(5):
-                if client.authenticated:
+                was_connected = client.authenticated
+                if was_connected:
                     await client.ensure_session()
                 elif allow_start:
                     # Only a successful non-interactive bootstrap can unlock a download.
@@ -351,13 +372,14 @@ async def _prepare_spotiflac_session(provider: str, *, allow_start: bool) -> boo
                 else:
                     return False
                 if client.authenticated:
+                    _session_ok(provider, renewed=not was_connected)
                     return True
         finally:
             with suppress(Exception):
                 await client.aclose()
     except Exception as exc:
         logger.warning("Provider session check failed for %s (%s)", provider, type(exc).__name__)
-    SPOTIFLAC_RETRY_AFTER[provider] = time.monotonic() + 60
+    _session_failed(provider)
     return False
 
 
@@ -378,6 +400,15 @@ async def _refresh_spotiflac_sessions_once() -> dict[str, str]:
     for provider in SPOTIFLAC_PROVIDERS:
         async with SPOTIFLAC_AUTH_LOCKS[provider]:
             async with _spotiflac_session_guard(provider):
+                if _disconnect_marker(provider).exists():
+                    results[provider] = "disconnected"
+                    continue
+                if (
+                    time.monotonic() < SPOTIFLAC_RETRY_AFTER.get(provider, 0)
+                    or SPOTIFLAC_PENDING_AUTH.get(provider, {}).get("expires_at", 0) > time.time()
+                ):
+                    results[provider] = "deferred"
+                    continue
                 try:
                     client = _spotiflac_client(provider)
                 except HTTPException:
@@ -389,14 +420,17 @@ async def _refresh_spotiflac_sessions_once() -> dict[str, str]:
                         continue
                     previous_session = client.session_id
                     previous_expiry = client.expires_at
-                    await client.ensure_session()
+                    async with asyncio.timeout(10):
+                        await client.ensure_session()
                     refreshed = client.session_id != previous_session or client.expires_at != previous_expiry
+                    _session_ok(provider, refreshed)
                     results[provider] = "refreshed" if refreshed else "current"
                     if refreshed:
                         logger.info("Refreshed SpotiFLAC provider session: %s", provider)
                 except Exception as exc:
                     results[provider] = "refresh_failed"
-                    logger.warning("Could not refresh SpotiFLAC provider session %s: %s", provider, exc)
+                    _session_failed(provider, idle=True)
+                    logger.warning("Provider refresh failed for %s (%s)", provider, type(exc).__name__)
                 finally:
                     with suppress(Exception):
                         await client.aclose()
@@ -406,6 +440,7 @@ async def _refresh_spotiflac_sessions_once() -> dict[str, str]:
 async def _spotiflac_session_refresh_loop() -> None:
     while True:
         try:
+            await asyncio.to_thread(_prune_terminal_jobs)
             await _refresh_spotiflac_sessions_once()
         except asyncio.CancelledError:
             raise
@@ -441,10 +476,17 @@ async def shutdown() -> None:
     spotiflac_refresh_task = None
 
 
+SOURCE_HASHES = {
+    name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+    for name in ("worker.py", "auth_browser.py", "requirements.txt", "requirements-spotdl.txt")
+}
+
+
 @app.get("/health")
 def health() -> dict:
     return {
         "status": "ok",
+        "source_hashes": SOURCE_HASHES,
         "browser": auth_browser_manager.status(),
         "versions": {
             "yt-dlp": _package_version("yt-dlp"),
@@ -497,7 +539,14 @@ class NativeBrowserInput(BaseModel):
 @app.get("/browser/native/frame", dependencies=[Depends(require_auth)])
 def native_browser_frame(session_id: str = Query(pattern=r"^[A-Za-z0-9_-]{8,128}$")):
     try:
-        data = auth_browser_manager.native_view(session_id)
+        started = time.monotonic()
+        try:
+            data = auth_browser_manager.native_view(session_id)
+        except (OSError, RuntimeError):
+            if time.monotonic() - started > 1:
+                raise
+            time.sleep(0.15)
+            data = auth_browser_manager.native_view(session_id)
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
     except ValueError as exc:
         raise HTTPException(400, "Browser session unavailable") from exc
@@ -680,6 +729,8 @@ async def disconnect_provider(provider: str) -> dict:
             try:
                 _disconnect_marker(provider).touch(mode=0o600)
                 client.clear()
+                SESSION_HEALTH.pop(provider, None)
+                SPOTIFLAC_RETRY_AFTER.pop(provider, None)
                 return {"status": "disconnected", "provider": _spotiflac_provider_status(provider)}
             finally:
                 await client.aclose()
@@ -976,6 +1027,7 @@ def _is_age_gate(message: str) -> bool:
 
 def _run_ytdlp(state: JobState, url: str, folder: Path, cookie_path: Path | None) -> bool:
     client_strategies = [
+        {},
         {"player_client": ["web"], "skip": ["dash", "hls"]},
         {"player_client": ["web_embedded"], "skip": ["dash", "hls"]},
         {"player_client": ["ios", "web"], "skip": ["dash", "hls"]},
@@ -983,12 +1035,16 @@ def _run_ytdlp(state: JobState, url: str, folder: Path, cookie_path: Path | None
         {"player_client": ["android_vr"], "skip": ["dash", "hls"]},
     ]
     cookie_strategies = [
+        {},
         {"player_client": ["tv", "web_safari"], "skip": []},
         {"player_client": ["tv_embedded", "web_safari"], "skip": []},
         {"player_client": ["web_embedded", "web_safari"], "skip": []},
         {"player_client": ["web", "web_safari"], "skip": []},
     ]
     last_error = "yt-dlp exhausted all strategies"
+    host = urlparse(url).hostname or ""
+    youtube = url.startswith("ytsearch") or host in {"youtube.com", "youtu.be"} or host.endswith(".youtube.com")
+    media_forbidden = False
 
     def progress_hook(payload: dict) -> None:
         _raise_if_cancelled(state)
@@ -1000,7 +1056,7 @@ def _run_ytdlp(state: JobState, url: str, folder: Path, cookie_path: Path | None
         state.update(progress=percent, message=f"Downloading: {filename}")
 
     def attempt(strategies: list[dict], use_cookies: bool) -> bool:
-        nonlocal last_error
+        nonlocal last_error, media_forbidden
         for strategy in strategies:
             _raise_if_cancelled(state)
             opts = {
@@ -1041,7 +1097,13 @@ def _run_ytdlp(state: JobState, url: str, folder: Path, cookie_path: Path | None
             except JobCancelled:
                 raise
             except Exception as exc:
-                last_error = str(exc)
+                if youtube and re.search(r"\bhttp(?: error| status)? 403\b", str(exc), re.IGNORECASE):
+                    media_forbidden = True
+                    logger.warning(
+                        "Worker job %s: YouTube returned HTTP 403 (cookies=%s)", state.request.job_id, use_cookies
+                    )
+                    continue
+                last_error = _redact_output(str(exc), state.request)
                 logger.warning("Worker job %s yt-dlp strategy failed: %s", state.request.job_id, last_error[:200])
         return False
 
@@ -1058,6 +1120,11 @@ def _run_ytdlp(state: JobState, url: str, folder: Path, cookie_path: Path | None
             return True
         if cookie_path and attempt(client_strategies, False):
             return True
+    if media_forbidden:
+        last_error = (
+            "YouTube returned HTTP 403 on a download attempt. Check a public video from the server and review "
+            "the downloader version, any account restrictions and the server's outbound connection."
+        )
     state.append_fallback(last_error)
     return False
 

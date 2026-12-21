@@ -1,86 +1,62 @@
-# Android App
+# Aoede for Android
 
-**Android 1.2.18 (48)** connects to **Aoede 1.3.1+** with a native interface and background playback. Enter the backend root URL on first launch, then sign in with your Aoede account. The Android version is independent of the server release number. The expanded Dynamic Island panel follows your Aoede theme.
+The [native Android APK](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-android.apk) includes its own interface, audio player and device library. It connects to your Aoede server. WebView is only needed for compatibility mode or migration from the older web client.
 
-Large manual queues show 40 recordings at a time; tap **Show more** to display the next group. The complete queue remains available for playback. Device downloads display a loading indicator while their local index is read.
+| Your library | Fullscreen player | Lyrics |
+|---|---|---|
+| ![Native Android library in Cyberpunk](images/screenshots/android-cyberpunk-library.png) | ![Native Android player in Vice](images/screenshots/android-vice-player.png) | ![Android synchronized lyrics](images/screenshots/android-classic-lyrics.webp) |
 
 ## Install and update
 
-1. Use Aoede Server 1.3.1 or later.
-2. Download [aoede-android.apk](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-android.apk).
-3. Allow installation from your browser/file manager when Android asks; install the APK.
-4. Open Aoede and enter an HTTPS backend address, for example `https://aoede.example.com`.
-5. Sign in. Use **More → Appearance & settings** for theme, language, playback and device options.
+1. Use Android 5.0 or later and Aoede server 1.3.1 or later. Update the server first for new features.
+2. Install the APK from [official releases](https://github.com/sPROFFEs/Aoede/releases/latest). Android may ask you to allow installation from the browser or file manager.
+3. Enter the server root, for example `https://music.example.com`, then sign in. Use explicit HTTP only on a trusted private network.
+4. Open **More → Appearance & settings** for [themes](THEMES.md), playback and device options.
 
-Android **5.0/API 21+** is supported. Normal native UI and playback do not require WebView. Explicit HTTP/custom ports remain available for trusted local deployments; use HTTPS to protect credentials and music in transit. TLS certificate failures are not bypassed.
+**About & updates** offers compatible builds. Aoede checks version, file size, checksum, package and signing certificate before handing installation to Android. Confirm the system installer to finish.
 
-Future updates use the existing official updater: versionCode, SHA-256, size, package identity and installed signing certificate are verified before offering the Android installer. Installation requires your confirmation; Android 8+ may ask to allow installs from Aoede. Cancellation preserves the installed app/data. No backend-supplied APK URL or session cookie is sent to GitHub.
+If sign-in asks for an update on an up-to-date server, check that the running backend serves `/api/mobile/v2/context`. Without a session, expect HTTP 401. A 404 can indicate an outdated process or proxy route. Check the last server update before reinstalling.
 
-### Server is already 1.3.1 but native sign-in asks for an update
+## Player and Connect
 
-The native client needs `/api/mobile/v2/context`. Without a session this route returns **401**, not 404. A 404 means the running backend or an intermediate proxy is not serving the native API; a version label alone does not establish that the new Python process has started.
+Swipe across the compact player or fullscreen artwork to change tracks. Swipe down on fullscreen artwork to minimize. Tap the artist name to open the artist page. Headphone disconnection pauses playback.
 
-A failed Compose build can leave new bind-mounted source files with the previous server process still running. Reapply the server update and confirm that it finishes recreating Concierge. The updater recovers pending services from retained failed-job history, including when Git is already current or a later downloader-only update succeeded. Administrators can reload the processes from the deployment's Compose directory with `docker compose restart concierge updater`. Image/dependency build failures still need a successful rebuild; restarting does not install missing dependencies. This does not require reinstalling the APK or deleting its device library.
+With **Android 1.2.19+ and server 1.4.1+**, turn on **Playback → Aoede Connect** on both devices using the same account. Keep the native app in the foreground. Select **Playback devices** to control the other player or **Play here** to take over the current library song. The queue stays on the source device. Leave Party Rooms and Wrapped before connecting.
 
-## Native interface and playback
+## Offline music
 
-Browse Home, discovery, search, collections, profiles, parties, lyrics, radio, Wrapped, downloads, settings and administration directly in the app. Choose Classic, Glass, Vitrine, Vice or Cyberpunk in Appearance & settings, with the same account preference used on the web. The web/PWA and desktop interfaces remain available independently.
+Save local tracks, albums or playlists before disconnecting. A remembered sign-in lets you open **Device downloads** during an outage. Downloads belong to the account and server that saved them. Removing a device download leaves the server copy intact.
 
-The compact and fullscreen players, notification, optional island and home-screen widget control the same playback session. Music pauses on audio interruptions or headphone disconnection. A paused party listener stays locally paused until an explicit play action. Closing Wrapped returns to your personal queue, paused.
-
-The library remembers list/cover layout per account and backend on this device. Public profiles use compact 56 dp collection covers. Home keeps its content visible while refreshing. Fullscreen gestures follow the finger, settle back on cancellation and use shared carousel/dismissal transitions; Reduce effects and the system animator setting remain respected.
-
-Returning to the app restores your current page and fullscreen player for the same account.
-
-The fullscreen player blocks interaction with the page underneath, including during opening, swipe-down and closing transitions. Its controls, lyrics and queue remain usable; minimizing restores page interaction.
-
-Tap the artist name in the fullscreen player to open the native artist page without interrupting playback.
-
-Swipe the compact player or fullscreen artwork horizontally for adjacent tracks; swipe the fullscreen artwork downward to minimize. Buttons and seeking retain separate touch handling; cancelled/multi-touch gestures do not skip songs. Reduced effects/motion disables decorative movement. The native UI has no browser zoom gesture. Final-track Next with repeat/shuffle off leaves playback intact.
-
-Playback settings include loudness normalization, short fade-out/fade-in transitions and sleep timer. This is not overlapping two-player crossfade. Queue snapshots restore paused; restoring a session does not start competing playback automatically. Online features, federation and remote provider previews require a reachable backend.
-
-## Offline music and account isolation
-
-Download local library tracks or collections to this device. Files and artwork are stored privately with length/checksum validation and account/backend namespaces. Partial or failed downloads never replace a verified existing recording. Device deletion and server-library deletion are separate actions.
-
-After a successful remembered sign-in, an unavailable backend offers **Device downloads** using the previously validated account. An explicit 401 clears the rejected session; offline entry does not impersonate another account. Password changes preserve the account's device namespace. A deleted/recreated username gets a different namespace.
-
-Offline favorites and supported collection creation/add/rename changes are retained for synchronization. **Storage & migration → Pending offline changes** shows outstanding work. Unknown legacy operations and failed authorization remain pending for review; they are not discarded or replayed into another account.
-
-## Moving from the installed web client
-
-Upgrading preserves the previous installed web client's downloads. Use **Appearance & settings → Storage & migration → Import previous installed library** while the original account can still be verified.
-
-The import copies that account's saved collections, tracks, artwork and supported pending changes without deleting the original library. Unassigned old single-track downloads and data without a verifiable previous account association remain available for manual review in compatibility mode.
-
-To inspect the original interface, choose **Appearance & settings → Installed web client · compatibility**. From login, use **Configure server** and disable **Native Android interface**. Switching stops the current engine before opening the other client. Switch back through server configuration. A recent Android System WebView is needed only for compatibility mode or legacy import.
-
-Changing client mode clears that backend's native remembered session. Entering compatibility mode asks for a fresh sign-in; returning to native mode can import only the browser's currently verified account. Artwork follows the active client's session rather than a session retained by the other client. Device libraries are preserved.
+**Playback → Refresh offline playlists automatically** checks for new songs about every 30 minutes while the app is open on an unmetered network. Existing downloads are kept. Review unsynced favorites and edits in **Storage & migration → Pending offline changes**.
 
 ## Dynamic Island and widgets
 
-The optional island remains under **Appearance & settings → Dynamic Island · this device**. Enable it and approve Android's **Display over other apps** permission. It is off by default and configured per device. The editor retains size/position controls, one-unit arrows, live preview and configurable lower handle/touch area. Android owns status-bar touches; the handle is the accessible alternative below it.
+| Music island | Home-screen widget |
+|:---:|:---:|
+| ![Expanded Vice music island controls](images/screenshots/android-island-expanded.webp) | ![Android widget with track artwork and controls](images/screenshots/android-widget.webp) |
 
-The island hides while Aoede is in the foreground and can appear while minimized/background playback is alive. Expanded controls share transport, favorite, shuffle, repeat and seek behavior with the player. Tap outside to collapse; opening Aoede preserves the same audio owner. Offline artwork comes from the saved device recording.
+- Enable **Dynamic Island · this device** in appearance settings and allow **Display over other apps**. It is off by default. Adjust position, size, handle and touch area with the live preview.
+- Minimize Aoede to see the island. Tap the handle if Android intercepts touches near the camera. Tap outside the expanded controls to collapse them. A paused track can stay visible while the app task remains open.
+- Add an Aoede widget from your launcher's widget picker. The widget, notification and island control the same player.
+- Some lock screens hide overlays. Use Android's media controls there. Force-stopping the app ends playback and removes the island.
 
-The editor supports an 8–160 dp touch extension and a top distance of 0–320 dp, with 1 dp arrows and live preview, in both native and installed-web compatibility modes. The capsule and visible handle remain part of the touch area; the previous backup APKs retain their original editor. An open app task keeps the island while paused in the background, until the task is dismissed or the process ends.
+## Moving from the installed web client
 
-Frequency bars follow the music when audio analysis is available; otherwise a decorative animation is used. No microphone, accessibility or notification-reading permission is requested. Android/OEM keyguard policy may hide application overlays; native media-session controls remain the supported lock-screen controls.
+After upgrading, sign in with the original account and choose **Storage & migration → Import previous installed library**. Aoede copies verified downloads and supported pending edits. It keeps the old library for review.
 
-Add the Aoede widget through your launcher's widget picker. It uses the shared native media session and artwork. Android killing/force-stopping the process ends playback and overlays; the app does not restart playback or reconnect Bluetooth to hide a failure.
+Use **Installed web client · compatibility** to revisit the earlier interface, or change **Native Android interface** in server setup. Switching stops the active player and can require a new sign-in.
+
+## Release files
+
+| Download | Purpose |
+|---|---|
+| [aoede-android.apk](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-android.apk) | Current signed native app |
+| [aoede-android-source.zip](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-android-source.zip) | Android project and bundled frontend source |
+| [Installed web client 1.1.22](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-android-webview-1.1.22.apk) | Previous bundled web client · [Source](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-android-webview-1.1.22-source.zip) |
+| [Remote wrapper 1.0.5](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-android-wrapper-1.0.5.apk) | Original remote wrapper · [Source](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-android-wrapper-1.0.5-source.zip) |
+
+Backup builds share the package identity. Android may require uninstalling to downgrade, which removes local data. Try compatibility mode first.
 
 ## Provider verification
 
-Administrators can open a private verification browser from Download Manager. Wait for the starting indicator, tap fields or checkboxes in the page, and use the keyboard controls or text field when needed. Select **Check verification** after completing the challenge. If the page image stops updating, use **Refresh page image**. Session errors remain visible and can require reopening the session. Update both Concierge and the downloader image alongside the APK for these controls.
-
-## Release artifacts
-
-| File | Purpose |
-|---|---|
-| `aoede-android.apk` | Current signed native client, Android 1.2.18 (48). |
-| `aoede-android-source.zip` | Complete Android project, tests, editable compatibility frontend and compiler. |
-| `aoede-android-webview-1.1.22.apk` / `-source.zip` | Previous installed web client backup. |
-| `aoede-android-wrapper-1.0.5.apk` / `-source.zip` | Original remote-wrapper backup. |
-
-Android backups share the same package identity and cannot be installed alongside the current client. A version downgrade normally requires uninstalling, which removes local app data. Use the in-app compatibility option to access your existing downloads.
+Administrators can open the verification browser in **Download Manager**. Wait for startup, tap the form controls and use **Check verification** when done. If the image stops updating, choose **Refresh page image**.

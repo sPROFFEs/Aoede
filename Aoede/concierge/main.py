@@ -23,6 +23,7 @@ import reaper
 import release_service
 import security
 import spotify_service
+import storage_maintenance
 import track_identity
 import wrapped_service
 from aoede_config import settings
@@ -298,6 +299,9 @@ async def cache_cleanup_scheduler():
             removed = await asyncio.to_thread(cache_maintenance.purge_expired_cache_files)
             if removed:
                 logger.info("Removed expired cache files: %s", removed)
+            cleanup = await asyncio.to_thread(storage_maintenance.maintain_storage)
+            if cleanup["files_removed"] or cleanup["errors"]:
+                logger.info("Scheduled storage maintenance: %s", cleanup)
             pruned_tokens = await asyncio.to_thread(auth.prune_token_blacklist)
             if pruned_tokens:
                 logger.info("Pruned %s expired token-blacklist row(s)", pruned_tokens)

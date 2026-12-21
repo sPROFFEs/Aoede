@@ -1,6 +1,8 @@
-# User Guide
+# Aoede user guide
 
-The main application is available under `/portal` after authentication. This guide covers the web app; see [Android](ANDROID.md) and [Subsonic](SUBSONIC.md) for other clients.
+Sign in at your server address to open the web player. For device setup, see [Android](ANDROID.md), [iPhone and iPad](IOS.md), [desktop](DESKTOP.md) or [Subsonic](SUBSONIC.md).
+
+[Discover](#discover) · [Library](#browse-the-library) · [Collaborate](#collaborative-playlists) · [Player](#player-controls) · [Connect](#aoede-connect) · [Offline](#offline-listening) · [Settings](#account-and-provider-settings)
 
 ## Find your way around
 
@@ -9,6 +11,7 @@ The top search field searches music. The Home filters provide focused views:
 - **All** — recent playlists, personal mixes, recommendations and other shortcuts;
 - **Party** — available Party Rooms and the room creation flow;
 - **Public** — playlists shared by other users on this server;
+- **Community** — listener profiles and public collections, including connected servers when available.
 - **Discover** — remote recommendations that are not already in the local library;
 - **Radios** — live radio discovery and saved stations.
 
@@ -16,9 +19,7 @@ The side rail gives quick access to favorites and playlists. The player remains 
 
 ## About and app downloads
 
-Open **About & updates** from the user menu on desktop or **More (⋯)** on mobile. The panel is in English and shows the running server version separately from the latest published release, a short update summary and release notes. The platform tabs list the installed-frontend Android APK, the original Android wrapper backup and sources, plus available macOS, Windows and Linux packages. Only uploaded assets in the current official release are listed; an absent platform links back to the releases page.
-
-Release metadata is checked when the panel opens, with a shared five-minute server cache. GitHub failures retain the last successful result with a visible notice and a one-minute retry delay; the official release page remains accessible when no result is available. No GitHub key or administrator permission is required. Update the backend to expose the authenticated, read-only `/api/about` endpoint; existing clients get the panel on reload, while the installed Android frontend includes it from APK 1.1.3.
+Open **About & updates** from the user menu or **More** on mobile. Compare your server version with the latest release, review the changes and download a client. Only an administrator can apply server updates. [All downloads](https://github.com/sPROFFEs/Aoede/releases/latest)
 
 ## Home and personal mixes
 
@@ -32,6 +33,8 @@ Home adapts to the library and listening activity available to your account. Its
 Open a mix to play it or save its current contents as a normal playlist. Results evolve as listening history, favorites and the shared library change.
 
 ## Discover
+
+![Discover recommendations and preview tracks in Glass](images/screenshots/desktop-glass-discovery.webp)
 
 The **Discover** tab shows remote recommendations that are not already owned by the server. From a recommendation you can:
 
@@ -58,13 +61,7 @@ Use the source filters to narrow the results. Local tracks can be played immedia
 
 You can also open the global **Downloads** panel and paste a supported Spotify, YouTube, SoundCloud, Audius or Jamendo URL. Jobs show their current state, resolved source and downloader details. Failed jobs can be retried from the same panel.
 
-A typical job moves through these stages:
-
-```text
-queued → processing → completed
-```
-
-A job can move to **Failed** from any active stage; its details explain the error and whether a fallback was attempted.
+Open a failed job to see the error and any fallback attempts.
 
 Aoede reuses matching content already in the shared pool when possible, so two users do not need separate copies of the same track.
 
@@ -93,6 +90,8 @@ The **Public** Home tab lists playlists and curated albums shared by users on th
 
 ## Collaborative playlists
 
+![Choose collaborators for a playlist](images/screenshots/desktop-vitrine-collaborators.webp)
+
 Choose **Create → Collaborative playlist** on mobile, or use **New Playlist** in the Library to open the same creation menu. After naming the playlist, select a user in the invitation picker. Remote listeners appear as **username @ node**; select that entry to invite the correct account. A typed username without a selected remote entry refers to a local user. You can also open **Collaborators** on any ordinary playlist or curated album you own to invite users later.
 
 Invited users see the shared playlist in their Library and in the Add to Playlist picker. They can add, remove, and reorder songs. On a phone, tap a song's reorder handle and choose **Move up** or **Move down**; desktop drag-and-drop is also supported. Changes appear for other users through the normal refresh cycle (up to 30 seconds while the app is visible). A stale reorder is rejected and the latest playlist is reloaded.
@@ -101,7 +100,7 @@ The owner alone can rename, publish, change the cover, delete the playlist, or m
 
 ## Federated community and collections
 
-From **1.2.8**, Community and user search include listeners from connected nodes. Open a remote profile to see its public playlists, curated albums, favorite songs and listening statistics. Node labels distinguish accounts with the same username; a remote profile never becomes your local account.
+Community and user search include listeners from connected nodes. Open a remote profile to see its public playlists, curated albums, favorite songs and listening statistics. Node labels distinguish accounts with the same username; a remote profile never becomes your local account.
 
 Public collections can be played in order, shuffled, queued and copied into your Library. A synchronized copy keeps the original type and ordered entries, including repeated songs. **Sync from Source** refreshes its contents; it does not download the remote audio. The source must remain reachable and accessible. Making a source private or removing an invitation stops further access through that collection.
 
@@ -109,7 +108,7 @@ For collaboration, both servers must run **1.2.8 or newer** and their administra
 
 Songs retain their source node when added to another collection or a federated party. A party host must also subscribe to each song's source node; missing catalogue entries are fetched when needed. Collections containing remote songs require a federated party when used as its initial queue.
 
-These controls use the same web interface in browsers, Android APK and desktop wrappers. Federated audio and edits require a connection; offline audio downloads and Navidrome/Subsonic M3U exports currently contain local pool files only. Older or unavailable nodes are omitted from discovery without hiding local content. See [Administration](ADMINISTRATION.md#federation-beta) for setup.
+Federated audio and edits require a connection; offline audio downloads and Navidrome/Subsonic M3U exports currently contain local pool files only. Older or unavailable nodes are omitted from discovery without hiding local content. See [Administration](ADMINISTRATION.md#federation-beta) for setup.
 
 ## Smart playlists
 
@@ -139,15 +138,38 @@ Repeat cycles through off, queue repeat and repeat-current-track. The sleep time
 
 With shuffle and queue repeat off and no manually queued song, **Next** on the last track leaves playback and the player unchanged. This also applies to headphone, widget and system media controls. When the track actually finishes, Aoede releases its audio source and closes the player, including an open fullscreen view.
 
-**Classic**, **Glass** and **Vice** use a lower selector that switches between cover, lyrics and queue while transport controls remain visible. Favorite and playlist actions sit beside the title; volume opens from the upper corner in Classic and Glass. Vitrine places the volume slider below the transport, with lyrics, volume and queue actions along the bottom and additional controls in the upper-right menu. The compact mobile player offers Next and Play/Pause. The player adapts to portrait, landscape and wide desktop screens, with Classic's opaque dark surfaces, Glass's translucent appearance, or Vitrine's complete artwork, unboxed transport and thumbnail while reading lyrics. Lyrics follow the playing recording and respect manual scrolling; use **Follow current line** to resume automatic following immediately. Use arrow keys on a focused seek/volume slider for 5% steps, Home/End for its limits, and Escape to collapse the fullscreen player without stopping audio.
-
-The fullscreen player blocks interaction with the page behind it while it is open and during its exit animation. Minimize it to return to browsing.
+On a phone, swipe across the compact player or the fullscreen artwork to change tracks. Swipe down on the artwork to minimize. On desktop, press Escape to return to browsing. Use **Follow current line** to resume scrolling after browsing lyrics.
 
 ### Queue and playback state
 
 Open the queue to drag tracks into a new order or remove them. Manually queued tracks play before the remaining album, playlist or other playback context.
 
-Aoede saves the personal queue, current context, position, shuffle/repeat state and volume for your account. It can restore that state in another session or browser, but this is not live cross-device control: if multiple devices play at once, the latest saved state wins. Party Room playback is kept separate from personal playback state.
+Aoede can restore the queue, position, shuffle, repeat and volume. If two devices save changes independently, the latest saved state wins. Party Rooms have their own queue.
+
+## Aoede Connect
+
+Use Connect to move from headphones to a computer or control a player across the room. Use server **1.4.1+** and the current web interface or native Android **1.2.19+**.
+
+1. Sign in with the same account on both devices. In **Settings → Playback**, enable **Aoede Connect** on each one. The switch is off by default.
+2. Play a local library track on the first device. Keep both clients open and Android in the foreground. Leave any Party Room first.
+3. On the second device, select **Playback devices**. Allow a few seconds for the other player to appear. Use **Play**, **Pause**, **Previous** or **Next** to control it.
+4. Choose **Play here** to start the current song near its reported position. Once playback starts, Aoede asks the source device to pause.
+
+Only the current local track transfers. The full queue, live radio and federated streams do not transfer. Disable Connect on devices that should stop accepting commands.
+
+![Connect and offline refresh controls under Playback](images/screenshots/desktop-cyberpunk-connect.webp)
+
+## Offline listening
+
+Save local tracks, albums or playlists to the device while online. Open **Device downloads** to play saved music. Removing a local download leaves the server copy intact. Clearing site data or uninstalling the app can remove downloads.
+
+Enable **Refresh offline playlists automatically** in **Playback** on each device that should check saved playlists for new local songs. Aoede checks about every 30 minutes while open and keeps existing files. Sync pending edits first. Android waits for an unmetered connection. The browser skips known cellular and data-saving connections but may use mobile data if it cannot identify the network.
+
+| Mobile web | Native Android |
+|---|---|
+| ![Offline playlists in mobile web](images/screenshots/mobile-vitrine-offline.webp) | ![Android device downloads](images/screenshots/android-classic-offline.webp) |
+
+## More player options
 
 ### Lyrics
 
@@ -169,9 +191,7 @@ Open **Home → Radios** to browse editorial stations or search by station or ci
 
 ## Wrapped
 
-When an administrator enables a Wrapped period, its card appears on Home. Wrapped summarizes listening time, top tracks and artists, listening patterns and Party Room comparisons. You can also save the displayed top tracks as a playlist.
-
-Wrapped depends on completed listening events, so current playback may not appear until the track ends or is skipped.
+Open **Watch Wrapped** on Home during the period set by your administrator. [Watch the annual story, save Top Songs or share a poster](WRAPPED-CAMPAIGN.md).
 
 ## Party Rooms
 
@@ -189,7 +209,7 @@ The top-bar response indicator shows approvals, rejections and any administrator
 
 Settings are grouped into **Account**, **Appearance**, **Playback**, **Integrations** and **YouTube authentication** tabs. Switching tabs preserves unsaved fields on the page; saving a form restores the selected tab. On a phone, swipe the tab strip horizontally to reach additional categories.
 
-In **Appearance**, choose **Classic** (the default), **Glass** (translucent, inspired by Square), **Vitrine** (Apple Music inspired, with artwork shelves, rose accents and Liquid Glass controls inspired by Vitreo Launcher), or **Vice** (GTA VI inspired sunset colors, palms and poster headings). Glass, Vitrine and Vice follow your device's light/dark mode and apply throughout the web interface, including administrative tools, mobile controls and Wrapped. Your choice is saved to your account and follows you across devices; another open device updates within the visible-page heartbeat, normally 30 seconds. A connection is required to save changes. Offline launches retain that account's last confirmed theme on the device. See [Themes](THEMES.md) for design references and implementation details.
+Choose [Classic, Glass, Vitrine, Vice or Cyberpunk](THEMES.md) in **Appearance**. Your choice follows your account. Connect and offline refresh are separate settings on each device.
 
 Settings let you:
 
@@ -207,13 +227,6 @@ If **Remember me** is selected at login, Aoede stores a signed, HTTP-only sessio
 
 ## Mobile listening
 
-You can also install the web app from your browser. Safari on macOS offers **File → Add to Dock**; supported mobile browsers offer **Add to Home Screen** or **Install app**. Aoede supplies separate regular and maskable icons, including an opaque 1024 px icon for the Mac Dock. Existing installations may retain an older icon; if so, add the updated website to the Dock again.
+Open your server in your mobile browser. Choose **Add to Home Screen** or **Install app** if available. Browser storage and background playback depend on the device.
 
-Other clients:
-
-- install the Aoede Android APK — see [Android](ANDROID.md);
-- connect a compatible Subsonic client to your user endpoint — see [Subsonic](SUBSONIC.md).
-
-## Need help?
-
-See [Troubleshooting](TROUBLESHOOTING.md).
+[Native Android](ANDROID.md) · [iPhone and iPad](IOS.md) · [Desktop](DESKTOP.md) · [Subsonic](SUBSONIC.md) · [Troubleshooting](TROUBLESHOOTING.md)

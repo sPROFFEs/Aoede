@@ -117,6 +117,7 @@ class AuthBrowserManager:
             f"--window-size={self.width},{self.height}",
             "--remote-debugging-address=127.0.0.1",
             f"--remote-debugging-port={self.debugging_port}",
+            "--disk-cache-size=67108864",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-sync",

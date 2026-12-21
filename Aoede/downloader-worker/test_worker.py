@@ -22,6 +22,27 @@ def test_request_rejects_local_file_urls():
         worker.DownloadRequest(job_id="safe-id", url="file:///etc/passwd")
 
 
+def test_youtube_worker_uses_extractor_defaults_and_keeps_403(monkeypatch, tmp_path):
+    request = worker.DownloadRequest(job_id="fixture", url="https://youtu.be/fixture", youtube_cookies="example")
+    state = worker.JobState(request)
+    cookie_path = tmp_path / ".cookies.txt"
+    cookie_path.write_text(request.youtube_cookies)
+    calls = []
+
+    def ydl(options):
+        calls.append(options)
+        if len(calls) == 1:
+            raise RuntimeError("HTTP Error 403: Forbidden")
+        raise RuntimeError("No matching formats")
+
+    monkeypatch.setattr(worker.yt_dlp, "YoutubeDL", ydl)
+    assert not worker._run_ytdlp(state, request.url, tmp_path, cookie_path)
+    assert calls[0]["extractor_args"] == {"youtube": {}}
+    assert calls[0]["cookiefile"] == str(cookie_path)
+    assert any("cookiefile" not in options for options in calls)
+    assert state.fallback_reasons[-1].startswith("YouTube returned HTTP 403")
+
+
 def test_worker_auth_uses_generated_shared_token(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "DOWNLOAD_ROOT", tmp_path)
     monkeypatch.setattr(worker, "TOKEN_FILE", tmp_path / ".worker-token")
@@ -70,6 +91,7 @@ def isolate_provider_state(monkeypatch, tmp_path):
     monkeypatch.setattr(worker, "_disconnect_marker", lambda provider: tmp_path / f".off-{provider}")
     monkeypatch.setattr(worker, "SPOTIFLAC_RETRY_AFTER", {})
     monkeypatch.setattr(worker, "SPOTIFLAC_PENDING_AUTH", {})
+    monkeypatch.setattr(worker, "SESSION_HEALTH", {})
 
 
 def fake_sessions(monkeypatch, connected=(), automatic=(), failing=()):
@@ -445,6 +467,9 @@ def test_idle_provider_sessions_are_refreshed_and_clients_closed(monkeypatch):
 
 
 def test_idle_refresh_failure_does_not_block_other_providers(monkeypatch):
+    monkeypatch.setattr(worker, "SPOTIFLAC_RETRY_AFTER", {})
+    monkeypatch.setattr(worker, "SESSION_HEALTH", {})
+
     class FakeClient:
         authenticated = True
         session_id = "session"
@@ -465,6 +490,7 @@ def test_idle_refresh_failure_does_not_block_other_providers(monkeypatch):
     result = asyncio.run(worker._refresh_spotiflac_sessions_once())
 
     assert result["tidal"] == "refresh_failed"
+    assert asyncio.run(worker._refresh_spotiflac_sessions_once())["tidal"] == "deferred"
     assert result["qobuz"] == "current"
     assert result["deezer"] == "current"
     assert result["amazon"] == "current"

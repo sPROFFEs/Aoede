@@ -1,42 +1,11 @@
-# Subsonic Clients
+# Connect a Subsonic client to Aoede
 
-Each user's Navidrome instance is exposed through a user-specific path so compatible Subsonic clients can connect to it.
+Use a compatible music app such as Amperfy, Tempo or Symfonium to access your personal Navidrome instance.
 
-## Server URL
+1. Choose **Add server** and select Subsonic or Navidrome in the client.
+2. Append your Aoede username to the server root. For example, a listener named `alex` on `https://music.example.com` uses `https://music.example.com/alex`.
+3. Enter your Aoede username and password and test the connection. If the default authentication mode fails, check whether your client offers a legacy mode.
 
-Use:
+Use HTTPS for remote access. The Aoede web, Android, iOS and desktop apps take the **root URL** without the username. Use those apps for Aoede features such as Party Rooms and Wrapped. Navidrome playlist exports include local tracks only.
 
-```text
-https://your-domain/<username>
-```
-
-Use the same Aoede username and password for the connection.
-
-## Compatible clients
-
-The project specifically documents compatibility with clients such as:
-
-- Amperfy;
-- Tempo;
-- Symfonium;
-- other Subsonic-compatible clients.
-
-If a client offers a choice between modern and legacy authentication and cannot connect with its default mode, enable the legacy authentication option documented by that client.
-
-## Typical setup
-
-1. Install your preferred Subsonic client.
-2. Add a server.
-3. Enter the Aoede user URL.
-4. Enter the same credentials you use for Aoede.
-5. Test the connection.
-
-## HTTPS recommendation
-
-Use an HTTPS deployment for mobile/remote access. The plain internal HTTP deployment is intended for trusted LAN/VPN use only.
-
-## Related guides
-
-- [Deployment](DEPLOYMENT.md)
-- [Android](ANDROID.md)
-- [Security](SECURITY.md)
+[All clients](../README.md#listen-on-your-devices) · [Troubleshooting](TROUBLESHOOTING.md)

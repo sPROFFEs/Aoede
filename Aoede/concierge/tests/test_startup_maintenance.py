@@ -382,10 +382,12 @@ def test_metrics_aggregate_without_raw_client_data(monkeypatch):
     import runtime_metrics
 
     monkeypatch.setattr(runtime_metrics, "_clients", Counter())
+    monkeypatch.setattr(runtime_metrics, "_latencies", OrderedDict())
     monkeypatch.setattr(runtime_metrics, "_incidents", OrderedDict())
     for _ in range(2):
         runtime_metrics.observe("/example/{id}", 503, 2250, "Chrome/123.1 AoedeAndroid/1.2.19 private")
     result = runtime_metrics.snapshot()
     assert result["incidents"][0]["count"] == 2
     assert result["clients"] == [("AoedeAndroid/1.2.19", 2)]
+    assert result["latencies"] == [dict(route="/example/{id}", count=2, p50=2250, p95=2250, p99=2250)]
     assert "private" not in repr(result)

@@ -576,14 +576,24 @@ async def clean_remote_playlist(username: str, playlist_name: str):
 # --- API ENDPOINTS ---
 
 
-@router.get("/api/playlists")
-async def list_playlists(request: Request, db: Session = Depends(get_db)):
-    """List user's playlists from the local database."""
+def _local_collections(request, db, scope):
     user = get_current_user_safe(db, request)
+    if not user or scope == "remote":
+        return user, [], False
+    local = fetch_playlist_summaries(db, viewer_id=user.id, owner_id=user.id, include_shared=True)
+    enabled = scope == "local" and db.query(database.FederatedInstance.id).filter_by(enabled=True).first() is not None
+    return user, local, enabled
+
+
+@router.get("/api/playlists")
+async def list_playlists(
+    request: Request, db: Session = Depends(get_db), scope: Literal["all", "local", "remote"] = "all"
+):
+    user, local, enabled = await asyncio.to_thread(_local_collections, request, db, scope)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
-
-    local = fetch_playlist_summaries(db, viewer_id=user.id, owner_id=user.id, include_shared=True)
+    if scope == "local":
+        return JSONResponse(local, headers={"X-Aoede-Remote": "1" if enabled else "0"})
     return JSONResponse(local + await federated_collections.list_remote(db, user, "collections?shared=true"))
 
 

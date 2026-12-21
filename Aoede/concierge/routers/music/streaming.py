@@ -15,6 +15,7 @@ import metadata_cache
 import mutagen
 import path_security
 from anyio import CapacityLimiter, to_thread
+from async_utils import shared_read
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from http_client import public_http_client as http_client
@@ -31,6 +32,7 @@ MEDIA_ROOTS = ("/saas-data/pool", "/saas-data/users")
 CACHE_ROOTS = ("/saas-data/cache", "/saas-data/cover_cache")
 STREAM_CHUNK_SIZE = 256 * 1024
 _cover_workers = CapacityLimiter(2)
+_cover_tasks = {}
 # Stream responses are cookie-authenticated, so the cache directive must be
 # "private" (browser cache only, never a shared proxy cache). A long max-age
 # lets the browser reuse the cached byte ranges for instant seeking and
@@ -246,7 +248,10 @@ async def get_cover(track_id: int, request: Request, db: Session = Depends(get_d
     if isinstance(media, Response):
         return media
     try:
-        if cached := await to_thread.run_sync(_build_cover, track_id, media, limiter=_cover_workers):
+        cached = await shared_read(
+            _cover_tasks, (track_id, media), to_thread.run_sync, _build_cover, track_id, media, limiter=_cover_workers
+        )
+        if cached:
             return FileResponse(str(cached), headers={"Cache-Control": "private, max-age=604800"})
     except Exception as e:
         logger.warning("Error extracting cover for %s: %s", track_id, e)

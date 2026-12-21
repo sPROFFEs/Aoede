@@ -7,6 +7,7 @@ import re
 
 import database
 import federation_service
+from async_utils import shared_read
 from fastapi import HTTPException
 
 
@@ -129,6 +130,15 @@ def remote_track(instance, playlist_id, track):
     }
 
 
+_inflight = {}
+
+
+async def _shared_listing(peer, resource, user):
+    # Share concurrent reads only. A later request must recheck membership.
+    key = (peer.id, peer.base_url, peer._api_token, resource, user.id, user.username)
+    return await shared_read(_inflight, key, fetch_remote, peer, resource, user)
+
+
 async def list_remote(db, user, resource):
     peers = (
         db.query(database.FederatedInstance)
@@ -138,7 +148,7 @@ async def list_remote(db, user, resource):
         .order_by(database.FederatedInstance.name)
         .all()
     )
-    payloads = await asyncio.gather(*(fetch_remote(peer, resource, user) for peer in peers), return_exceptions=True)
+    payloads = await asyncio.gather(*(_shared_listing(peer, resource, user) for peer in peers), return_exceptions=True)
     result = []
     for peer, data in zip(peers, payloads):
         if not isinstance(data, dict):

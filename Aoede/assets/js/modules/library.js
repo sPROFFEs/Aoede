@@ -233,7 +233,12 @@ export async function renderLibrary(container, kind = null) {
   await runLibraryRequest(async (options, isCurrent) => {
     try {
       if (browsingCollections) {
-        const playlists = await readLibraryData('playlists', () => api.fetchPlaylists(options), [], isCurrent);
+        const preview = (items) => {
+          if (!isCurrent() || !items.length) return;
+          container.innerHTML = savedLibraryContent(items);
+          ui.refreshIcons(container);
+        };
+        const playlists = await readLibraryData('playlists', () => api.fetchPlaylists(options, preview), [], isCurrent);
         if (!isCurrent()) return;
         state.setUserPlaylists(playlists);
         state.setCurrentViewList([]);

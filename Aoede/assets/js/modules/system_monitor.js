@@ -6,6 +6,23 @@ export function initSystemMonitor(root = document) {
   monitor.dataset.initialized = 'true';
 
   const byId = (id) => document.getElementById(id);
+  const inspect = byId('inspect-installation');
+  inspect?.addEventListener('click', async () => {
+    const output = byId('installation-results');
+    inspect.disabled = true;
+    output.textContent = 'Checking services and measuring storage…';
+    try {
+      const response = await fetch('/admin/api/installation');
+      if (!response.ok) throw new Error();
+      output.textContent = Object.entries(await response.json())
+        .map(([k, v]) => k + ' · ' + v)
+        .join('\n');
+    } catch {
+      output.textContent = 'Inspection unavailable. Try again later.';
+    } finally {
+      inspect.disabled = false;
+    }
+  });
   const cpuValue = byId('cpu-value');
   const cpuBar = byId('cpu-bar');
   const ramValue = byId('ram-value');
@@ -101,11 +118,11 @@ export function initSystemMonitor(root = document) {
       if (ramSub) ramSub.textContent = `${data.ram.used_gb}GB / ${data.ram.total_gb}GB`;
       if (ramBar) ramBar.style.width = `${data.ram.percent}%`;
       if (freeSpace && data.disk) {
-        freeSpace.textContent = `${data.disk.free_gb} GiB free on disk${data.disk.low ? ' · Low space' : ''}`;
+        freeSpace.textContent = `${data.disk.free_gb} GiB free on library volume${data.disk.low ? ' · Low space' : ''}`;
         freeSpace.style.color = data.disk.low ? 'var(--monitor-red)' : '';
       }
       if (poolValue) poolValue.textContent = data.pool.percent;
-      if (poolSub) poolSub.textContent = `${data.pool.used}GB used of ${data.pool.limit}GB`;
+      if (poolSub) poolSub.textContent = `${data.pool.used} GiB used of ${data.pool.limit} GiB`;
       if (poolBar) {
         poolBar.style.width = `${data.pool.percent}%`;
         poolBar.style.background = data.pool.percent > 90 ? 'var(--monitor-red)' : 'var(--monitor-blue)';

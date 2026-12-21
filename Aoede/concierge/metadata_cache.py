@@ -12,8 +12,16 @@ logger = logging.getLogger(__name__)
 
 CACHE_DB_PATH = os.getenv("METADATA_CACHE_DB_PATH", "/saas-data/cache/metadata_cache.db")
 CACHE_DB_MAX_BYTES = int(float(os.getenv("METADATA_CACHE_MAX_GB", "5")) * 1024 * 1024 * 1024)
-CACHE_COLD_MAX_AGE_SECONDS = int(os.getenv("METADATA_CACHE_COLD_MAX_DAYS", str(180 * 24 * 3600)))
-CACHE_HARD_MAX_AGE_SECONDS = int(os.getenv("METADATA_CACHE_HARD_MAX_DAYS", str(365 * 24 * 3600)))
+
+
+def _age_seconds(name, days):
+    value = int(os.getenv(name, str(days)))
+    # Older installs sometimes supplied seconds despite the _DAYS name.
+    return value if value >= 86400 else max(1, value) * 86400
+
+
+CACHE_COLD_MAX_AGE_SECONDS = _age_seconds("METADATA_CACHE_COLD_MAX_DAYS", 180)
+CACHE_HARD_MAX_AGE_SECONDS = _age_seconds("METADATA_CACHE_HARD_MAX_DAYS", 365)
 CACHE_PRUNE_BATCH_SIZE = int(os.getenv("METADATA_CACHE_PRUNE_BATCH_SIZE", "5000"))
 CACHE_BUSY_TIMEOUT_MS = int(os.getenv("METADATA_CACHE_BUSY_TIMEOUT_MS", "2000"))
 
@@ -188,18 +196,19 @@ def get(cache_key: str) -> dict | None:
             return None
         try:
             row = conn.execute(
-                "SELECT payload FROM metadata_cache WHERE cache_key = ?",
+                "SELECT payload, last_accessed_at FROM metadata_cache WHERE cache_key = ?",
                 (cache_key,),
             ).fetchone()
             if not row:
                 return None
-            payload = row[0]
-            conn.execute(
-                "UPDATE metadata_cache SET last_accessed_at = ?, access_count = access_count + 1 WHERE cache_key = ?",
-                (now, cache_key),
-            )
-            conn.commit()
-            return json.loads(payload)
+            # Popular lookups should not force one WAL transaction per hit.
+            if (row[1] or 0) <= now - 60:
+                conn.execute(
+                    "UPDATE metadata_cache SET last_accessed_at = ?, access_count = access_count + 1 WHERE cache_key = ? AND last_accessed_at <= ?",
+                    (now, cache_key, now - 60),
+                )
+                conn.commit()
+            return json.loads(row[0])
         except Exception as exc:
             _log(f"Cache read failed: {exc}")
             return None
@@ -250,37 +259,45 @@ def purge_expired() -> int:
                 (now - CACHE_COLD_MAX_AGE_SECONDS, now - CACHE_HARD_MAX_AGE_SECONDS),
             )
             removed += stale_cursor.rowcount or 0
-            if stale_cursor.rowcount:
-                vacuum_needed = True
-
-            if os.path.exists(CACHE_DB_PATH) and os.path.getsize(CACHE_DB_PATH) > CACHE_DB_MAX_BYTES:
-                while os.path.getsize(CACHE_DB_PATH) > CACHE_DB_MAX_BYTES:
-                    victim_rows = conn.execute(
-                        """
-                        SELECT cache_key
-                        FROM metadata_cache
-                        ORDER BY access_count ASC, last_accessed_at ASC, created_at ASC
-                        LIMIT ?
-                        """,
-                        (CACHE_PRUNE_BATCH_SIZE,),
-                    ).fetchall()
-                    if not victim_rows:
-                        break
-                    victim_keys = [(row[0],) for row in victim_rows]
-                    conn.executemany("DELETE FROM metadata_cache WHERE cache_key = ?", victim_keys)
-                    removed += len(victim_keys)
-                    vacuum_needed = True
-                    conn.commit()
-                    if len(victim_keys) < CACHE_PRUNE_BATCH_SIZE:
-                        break
-
             conn.commit()
+            # DELETE returns pages to SQLite, not to the OS. File length alone would
+            # keep the eviction loop running until the entire cache was empty.
+            page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+            while True:
+                pages = conn.execute("PRAGMA page_count").fetchone()[0]
+                unused = conn.execute("PRAGMA freelist_count").fetchone()[0]
+                live_bytes = (pages - unused) * page_size
+                if live_bytes <= CACHE_DB_MAX_BYTES:
+                    break
+                rows = conn.execute("SELECT COUNT(*) FROM metadata_cache").fetchone()[0]
+                if not rows:
+                    break
+                batch = max(
+                    1,
+                    min(CACHE_PRUNE_BATCH_SIZE, rows // 10, int(rows * (live_bytes - CACHE_DB_MAX_BYTES) / live_bytes)),
+                )
+                cursor = conn.execute(
+                    """
+                    DELETE FROM metadata_cache WHERE cache_key IN (
+                        SELECT cache_key FROM metadata_cache
+                        ORDER BY access_count, last_accessed_at, created_at LIMIT ?
+                    )""",
+                    (batch,),
+                )
+                conn.commit()
+                if not cursor.rowcount:
+                    break
+                removed += cursor.rowcount
 
+            # Reuse small amounts of slack. Rewriting the whole database after
+            # every expired entry competes with streaming and needs extra disk.
+            vacuum_needed = (
+                unused * page_size >= 16 * 1024**2
+                and (unused * 4 >= pages or pages * page_size > CACHE_DB_MAX_BYTES)
+                and shutil.disk_usage(os.path.dirname(CACHE_DB_PATH)).free > 2 * live_bytes + 1024**3
+            )
             if vacuum_needed:
-                try:
-                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                except Exception:
-                    pass
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
         except Exception as exc:
             _log(f"Cache maintenance failed: {exc}")
             return removed

@@ -990,7 +990,9 @@ def test_album_import_counts_each_new_file_without_rescanning_the_library(tmp_pa
     manager = downloads.manager
     cache = {"measure_root": None, "used_bytes": 0, "timestamp": 0.0}
     monkeypatch.setattr(manager, "_pool_status_cache", cache)
-    monkeypatch.setattr(manager, "DATA_ROOT", str(tmp_path / "pool" / "users"))
+    monkeypatch.setattr(manager, "POOL_ROOT", str(tmp_path / "pool"))
+    (tmp_path / "users").mkdir()
+    (tmp_path / "users" / "database").write_bytes(b"not music")
     monkeypatch.setattr(manager.settings, "POOL_STATUS_CACHE_TTL_SECONDS", 60)
     pool = tmp_path / "pool"
     pool.mkdir()
@@ -1004,6 +1006,20 @@ def test_album_import_counts_each_new_file_without_rescanning_the_library(tmp_pa
         source.write_bytes(b"abcd")
         manager.move_into_pool(source, pool / str(index))
         assert manager._measure_pool_bytes() == index * 4
+    source.write_bytes(b"more")
+    cache["used_bytes"] = 1024**3 - 3
+    with pytest.raises(OSError, match="quota"):
+        manager.move_into_pool(source, pool / "overflow", limit_gb=1)
+    assert source.exists()
     assert len(scans) == 1 and started == cache["timestamp"]
     manager.invalidate_pool_status_cache()
     assert manager._measure_pool_bytes() == 80 and len(scans) == 2
+
+
+def test_unreadable_pool_does_not_replace_last_measurement_or_admit_jobs(monkeypatch, db_session):
+    manager = downloads.manager
+    cache = {"measure_root": manager.POOL_ROOT, "used_bytes": 100, "timestamp": 0.0}
+    monkeypatch.setattr(manager, "_pool_status_cache", cache)
+    monkeypatch.setattr(manager, "get_dir_size", MagicMock(side_effect=PermissionError("unreadable")))
+    assert asyncio.run(downloads._quota_error(db_session)).status_code == 503
+    assert cache["used_bytes"] == 100

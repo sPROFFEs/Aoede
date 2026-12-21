@@ -10,11 +10,11 @@ The admin navigation is divided into three main areas:
 - **System Monitor** — runtime health, user statistics, backups, Wrapped and updates;
 - **Download Manager** — downloader policy, jobs and lossless-provider sessions.
 
-All routes and API endpoints behind these pages require an authenticated administrator account.
+The web admin pages use your [account theme](THEMES.md). On small screens, swipe the tab row to reach more tools.
 
-Each area has its own task tabs. **Admin** separates **Users**, **Library**, **Duplicates**, **Maintenance** and **Federation**. **System Monitor** separates **Overview**, **Statistics**, **Updates**, **Backups**, **Wrapped** and **Jobs**. **Download Manager** separates **Runtime**, **Provider sessions** and **Engine policy**. Tabs scroll horizontally on smaller screens, support arrow/Home/End keys, and retain the selected task after a form response or navigation in the same session.
-
-Administrative screens use the viewer's **Settings → Appearance** theme. The additional Glass theme is an account preference, not a server-wide setting. Migration `034_user_theme` adds it with Classic as the default. Deploy the updated Concierge together with its templates and assets; the desktop/Android web wrappers consume the frontend update without rebuilding their binaries. See [Themes](THEMES.md).
+| Library maintenance | Lossless provider sessions |
+|---|---|
+| ![Review duplicate tracks](images/screenshots/desktop-classic-duplicates.webp) | ![Download Manager provider status](images/screenshots/desktop-vitrine-providers.webp) |
 
 ## User management
 
@@ -33,11 +33,11 @@ The **Library**, **Duplicates** and **Maintenance** tabs provide separate operat
 
 Long-running operations appear as background jobs. Do not repeatedly start the same scan because a page refresh makes it look idle; check the current/recent jobs first.
 
-The duplicate scan ignores blank source IDs/hashes and combines overlapping exact/tag matches. **Exact** groups share a source ID or file hash across all members; **Possible** groups share metadata requiring manual listening. **Similar tracks** are separate pairs: fresh normalization handles provider labels, accents, punctuation, leading track numbers, artist/title prefixes, featured credits and small spelling changes. A missing title can use the filename. Similarity uses title, artist and compatible durations, and still works without stored fingerprints. Missing/different artist tags require an almost identical distinctive title and durations within two seconds. Live/acoustic/remix versions remain separate from studio recordings; original/remaster suggestions carry a version warning.
+### Review duplicates
 
-Each similarity pair shows a metadata score, title/artist agreement and duration difference. This is a review aid, not an audio fingerprint or probability that the recordings are identical. Approximate links do not merge exact groups. Results reserve space for similarity pairs when many exact groups fill the response limit. The fuzzy search bounds postings and comparisons to 64 candidates per track and returns up to 500 similarity pairs; a visible limit notice means some fuzzy candidates may be missed. Normalized identical metadata also uses a separate index so older matches survive posting saturation. The scan runs as an administrator background job; the legacy GET endpoint uses a worker thread.
+**Exact** groups share a source ID or file hash. **Possible** groups use tags. **Similar tracks** compares pairs by title, artist and duration, including small spelling variations. Treat the score as a listening suggestion. It does not measure audio quality or identify recordings by sound.
 
-Filter results by match type or song/artist/album/filename, and compare provider, duration, format, size, file availability and collection usage. The suggested song to keep prioritizes an available file, then more collection references, then the oldest entry; it is not an audio-quality assessment. Nothing is deleted automatically. Deleting a pool song removes its collection and favorite references, so compare candidates first. This does not remove intentional repeated entries within an imported playlist.
+Compare versions, file availability, format and collection usage before deleting anything. Aoede suggests keeping an available copy with more references, then the oldest entry. Deleting a pool song affects every collection and favorite that uses it. Repeated entries in a playlist are a separate case.
 
 For a host-side bulk migration of an existing collection, use [Importing Music](IMPORTING-MUSIC.md) instead.
 
@@ -59,6 +59,8 @@ SpotiFLAC binds verification to the network and browser context that starts the 
 
 The default **Automatic** policy tries the isolated worker first and retains the Concierge downloader as a compatibility fallback. **Isolated worker only** disables that fallback; **Legacy Concierge only** bypasses the isolated worker.
 
+On `main` since [f515c24](https://github.com/sPROFFEs/Aoede/commit/f515c24), the worker can start sessions on demand. Update the server and rebuild the downloader if you installed the original 1.4.1 release.
+
 For Spotify downloads from any user, the isolated worker checks existing lossless sessions before launching SpotiFLAC. If none are usable, it tries the providers’ non-interactive connection flow until one succeeds. A challenge pauses automatic attempts for that provider for five minutes. Downloads continue through the existing alternatives when verification is required. No browser opens automatically. **Disconnect** also disables automatic connection for that provider until an administrator reconnects it.
 
 To connect manually:
@@ -69,14 +71,7 @@ To connect manually:
 4. Select **Check verification** in Aoede to exchange and store the signed grant.
 5. Confirm that the provider status changes to **Connected**.
 
-The worker checks connected sessions every 15 minutes and invokes the provider's normal signed refresh before expiry, even when no downloads are running. The status label updates when the page is loaded, manually refreshed, or verification completes; it is not a second-by-second validity probe. A provider can revoke a session early, so a download failure may be the first signal between refreshes. Use **Disconnect** to remove a stored session.
-
-After pulling a version that changes the downloader image, rebuild it as part of the normal update:
-
-```bash
-cd Aoede
-docker compose up -d --build downloader concierge
-```
+The worker also checks connected sessions every 15 minutes. A provider can revoke a session between checks. If a download fails, [review provider status](TROUBLESHOOTING.md#provider-says-connected-but-downloads-fail).
 
 ## Create an admin manually
 
@@ -103,60 +98,58 @@ The info button beside each username checks current brute-force restrictions and
 
 ## System Monitor
 
-The System Monitor combines operational information and actions:
+**Overview → Check connectivity** tests DNS, GitHub HTTPS, the tunnel, the updater and Navidrome container counts. A successful check alone cannot confirm that a public hostname is reachable. A stopped user instance can be idle.
 
-- CPU, memory, shared-pool usage and the running build/revision;
-- per-user listening totals for 24 hours, 7 days, 30 days, year or all time;
-- update checks and application;
-- current and previous rotating backup slots plus the daily backup schedule;
-- Wrapped visibility, schedule, regeneration and per-user reset;
-- recent background jobs and storage cleanup.
+**Diagnostics** shows CPU, RAM, mean time to response headers, HTTP errors and request volume. One sample is added per minute for up to 24 hours. Reload to refresh. Restarting the process clears this history. Incidents group HTTP errors and requests taking at least two seconds by route and status. Client counts measure requests, not unique listeners. Federation shows the last probe latency and peer status.
 
-User statistics can be sorted and paginated. Listening events are finalized when playback ends or is skipped, so a currently playing track may not appear immediately.
+![System Monitor diagnostics with example request history and a federation peer](images/screenshots/desktop-classic-diagnostics.png)
 
-Storage cleanup and Wrapped reset actions are intentionally destructive. Read their confirmation text and create a backup before using them to repair data.
+**Statistics** shows listening totals over different periods. **Jobs** shows recent operations. Use **Backups** to schedule [rotating backups](BACKUP-RESTORE.md).
+
+### Storage and installation checks
+
+Use **Diagnostics → Check files and measure storage** to compare running services with the installed checkout and estimate cleanup space. The library quota covers files under `pool/` only. User databases, cover caches, temporary downloads and backups may share the same disk. Downloads also check available space and reserve 1 GiB. Separate mounts can have different amounts of free space.
+
+Aoede checks for leftovers a minute after startup and then every six hours. **Overview → Operations** runs the same cleanup manually. It skips active jobs, removes abandoned download files after 24 hours and trims generated cover images toward 512 MiB, keeping recent files. Metadata cache maintenance reuses free SQLite pages and defers compaction on low disk. Music, user databases and backups are outside the cleanup targets.
+
+Compose rotates each service’s Docker logs at 10 MiB and retains up to three files. Existing containers adopt this setting when recreated. An update leaves a running tunnel alone. The Docker disk figures describe the whole host and the storage cleanup button leaves Docker objects alone.
+
+If the backend or downloader is stale, use **Updates → Repair installation** after downloads finish. It rebuilds both services from installed files and interrupts playback. It does not fetch another revision or migrate the database. Use **Apply Update** for new revisions. The updater accepts `COMPOSE_UPDATE_TIMEOUT_SECONDS` (default 2400, range 300–7200).
 
 ### Wrapped generation and stories
 
-When Wrapped is enabled and within its visibility window, **Watch Wrapped** appears near the top of Home in every theme. The dashboard checks availability without generating an annual summary; reports load when opened. An unrelated feed failure cannot hide the available entry. Android clients need APK 1.1.5 for this dashboard fix.
-
-Full regeneration analyzes each active listener once, then reuses those summaries for the community ranking and year-end snapshot. Service accounts are excluded. Artist images are deduplicated across listeners, fetched with at most four concurrent lookups and cached (30 days for a match, seven days for an empty result); a failed refresh retains an existing image. Large track lookups use batches of 500 IDs. Summary generation runs outside the asynchronous request loop, and snapshots resolve missing summaries before opening their SQLite write transaction. Finalized snapshots remain immutable.
-
-Summary deep links take priority over a restored playback view. Saving Top Songs stores up to 100 ranked tracks, refreshes the sidebar and opens the saved playlist; synchronization runs on the event loop. Story Close and Android Back return to Home, and the last Next button opens Summary. Leaving replaces the story history entry so Back cannot reopen an already-stopped story.
-
-The story presentation has an Aoede wordmark intro, geometric motion, staggered rankings and responsive controls with safe-area insets. Its original CSS animation takes inspiration from [Spotify Design's account of Wrapped motion](https://medium.com/spotify-design/how-we-brought-2020-wrapped-to-life-in-the-mobile-app-4ed1b839ed23), with no Spotify assets or external animation CDN. Reduced-motion preferences and Android's reduced-effects setting disable decorative movement. Pausing or hiding the page preserves slide, preview and repeat-list timing; returning does not override a manual pause. Music previews load only when needed, and navigation cancels pending playback. Failed requests offer a retry, while an unavailable community ranking does not block personal stories.
-
-Install the updated Android APK for its bundled story assets and update the backend for generation fixes. Existing Wrapped visibility, operational-year resolution and scheduling still apply. Metadata similarity suggestions in the Duplicates tab are a separate, manual review tool; Wrapped does not alter listening history or delete tracks.
+In **Wrapped**, enable the feature, set its visibility dates and check the selected year. Regenerate summaries if needed. Completed listening events feed the annual rankings. Finalized snapshots stay fixed. Back up before a user reset or tracking purge. [Listener guide and example story](WRAPPED-CAMPAIGN.md)
 
 ## Updates from the UI
 
-The documented flow is:
-
-```text
-Admin → System Monitor → Updates → Check for Updates → Apply Update
-```
-
-The administrator's server-update notice opens `/admin/system?tab=updates` directly, even if another System Monitor tab was previously selected. It stays separate from client-update notices, rechecks when the page becomes visible and continues checking while open. Opening the updater does not apply an update automatically.
-
-Signed-in Android and desktop users receive notices for their own client and platform. Published asset labels carry the binary's version independently of the server version or release tag. New desktop builds report `AoedeDesktop/<version>`; older builds cannot report their installed version and are offered a clearly labelled version check/manual download. macOS uses the universal archive. Notices can be postponed for one day; About retains the download action. APK 1.1.9 provides a verified native installation flow; earlier packaged APKs must first be updated manually to include it. The original remote-wrapper backup remains published.
-
-The update workflow can create a backup, run schema migrations, rebuild containers when needed and perform health checks.
+1. [Back up the server](BACKUP-RESTORE.md). The updater follows the configured Git branch (default `main`) and can overwrite changes to tracked files. Use the CLI for customized Compose or nginx files.
+2. Open **System Monitor → Updates → Check for Updates**. Review the commits, then choose **Apply Update**. The notice itself only opens the panel.
+3. Wait for the build and service checks to finish. If an update fails, record the phase and the last error. [Troubleshoot a downloader rebuild](TROUBLESHOOTING.md#downloader-update-fails).
+4. Confirm the revision in **Overview** and check connectivity. Client releases are separate. Update the native app through **About & updates** or the [downloads page](https://github.com/sPROFFEs/Aoede/releases/latest).
 
 ## CLI update
 
-From the repository:
+From the repository root, save custom files outside the checkout first. Review changes before pulling. If Git reports a conflict, stop and reconcile your deployment files.
 
 ```bash
-git pull
+git status --short
+git pull --ff-only
 cd Aoede
-docker compose up -d --build
 ```
 
-If you use a copied deployment template, pay attention to merge conflicts in the live Compose/nginx files so you do not accidentally switch deployment mode.
+Reapply any [deployment template](DEPLOYMENT.md) changes, check the runtime environment, then recreate the stack. This interrupts active sessions.
+
+```bash
+docker compose config --quiet
+docker compose up -d --build --force-recreate
+docker compose ps
+```
 
 ## Federation (beta)
 
-Federation lets Aoede servers discover and stream each other's music pools. Catalogue metadata is mirrored locally; audio remains on its source server. It is off until an administrator configures it. Version **1.2.8** also publishes active community profiles, their public collections and favorites/statistics to authorized peers, and supports invited collaborators across nodes.
+![Manage subscriptions to other Aoede servers](images/screenshots/desktop-glass-federation.webp)
+
+Federation lets Aoede servers discover and stream each other's music pools. Catalogue metadata is mirrored locally; audio remains on its source server. It is off until an administrator configures it. Federation also publishes active community profiles, their public collections and favorites/statistics to authorized peers, and supports invited collaborators across nodes.
 
 To allow another server to access this one, issue a named federation token and give it securely to the remote administrator. To consume a remote catalog, add its Aoede URL and the token it issued to you, then run a sync. Connections can be disabled, resynchronized or removed, and issued tokens can be revoked.
 
@@ -164,7 +157,7 @@ Only federate with administrators you trust. Use HTTPS, transmit tokens through 
 
 For cross-node collaboration:
 
-1. Upgrade both nodes to **1.2.8 or newer**. Startup runs migration `033_federated_collections`, preserving existing playlists and adding remote membership/source references.
+1. Upgrade both nodes to **1.2.8 or newer**.
 2. On node A, issue a token for B and set that peer's URL to B's public Aoede base URL. B subscribes to A using the token.
 3. On B, issue a token for A with A's public URL. A subscribes to B using that token. Peer URLs must match the subscription URLs; a different hostname, protocol or base path does not identify the same node.
 4. Check that both subscriptions are enabled and healthy/degraded, then invite a remote listener from the collection's **Collaborators** picker.
@@ -175,7 +168,7 @@ Private collections stay off public discovery. The owning node validates access 
 
 ## Backups
 
-Aoede provides rotating application backup slots and also benefits from a host-level backup of the complete data root and `.env`.
+Aoede provides rotating application backup slots and also benefits from a host-level backup of the complete data root and runtime configuration.
 
 See [Backup & Restore](BACKUP-RESTORE.md).
 

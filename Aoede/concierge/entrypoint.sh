@@ -34,6 +34,9 @@ if [ "$(id -u)" = "0" ]; then
     echo "[ENTRYPOINT] Ensuring /saas-data is owned by appuser (UID 1000)..."
     mkdir -p /saas-data/cache /saas-data/users /saas-data/download-staging/jobs
 
+    # Older Navidrome images created root-owned artwork directories after migration.
+    find /saas-data/users -mindepth 3 -maxdepth 3 -type d -path '*/data/artwork' -uid 0 -exec chown -h appuser:appuser {} +
+
     # Existing installations may contain files created by older root-running
     # releases. Repair that tree once, then keep restarts O(1) even when the
     # music library contains hundreds of thousands of files.
@@ -55,6 +58,7 @@ if [ "$(id -u)" = "0" ]; then
         chown appuser:downloaders /saas-data/download-staging /saas-data/download-staging/jobs
         chmod 2770 /saas-data/download-staging /saas-data/download-staging/jobs
     fi
+    install -d -o appuser -g appuser -m 700 /saas-data/download-work
     # Always ensure root database files have appuser ownership
     find /saas-data -maxdepth 1 -name "concierge.db*" -exec chown appuser:appuser {} + -exec chmod 660 {} + 2>/dev/null || true
 fi

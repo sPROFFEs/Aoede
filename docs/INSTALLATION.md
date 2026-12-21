@@ -1,90 +1,47 @@
-# Installation
+# Install Aoede with Docker Compose
 
-This guide covers a first Aoede installation using the default Cloudflare Tunnel deployment. If you want LAN-only access or direct Let's Encrypt TLS, read [Deployment](DEPLOYMENT.md) first.
+This walkthrough uses the default Cloudflare Tunnel configuration on a fresh Linux host. For a LAN, VPN or direct HTTPS server, follow [Deployment](DEPLOYMENT.md) instead. For an existing installation, use [Updates](ADMINISTRATION.md#updates-from-the-ui).
 
 ## Requirements
 
-- Linux host with Docker Engine installed.
-- Docker Compose plugin available as `docker compose`.
-- 2+ CPU cores and 4 GB RAM recommended.
-- SSD-backed storage recommended.
-- Sufficient disk space for your shared music pool and per-user data.
-- A domain and Cloudflare account when using the default tunnel mode.
+- Linux with Git, Docker Engine, the Docker Compose plugin and access to `sudo`.
+- A domain and a Cloudflare Tunnel configured for your hostname. The web service is **nginx** on port **80** inside the Compose network.
+- Recommended starting point of 2 CPU cores, 4 GB RAM and SSD storage sized for your music and backups.
 
-Persistent application data is stored under `/opt/saas-data` by default.
-
-## 1. Clone the repository
+## Run setup
 
 ```bash
-git clone https://github.com/sPROFFEs/Aoede
+git clone https://github.com/sPROFFEs/Aoede.git
 cd Aoede/Aoede
+bash setup.sh
 ```
 
-The repository root contains documentation and helper files. The actual application stack lives inside the nested `Aoede/` directory.
+The outer folder is the repository. The inner folder contains the Compose stack. Setup prepares `/opt/saas-data`, creates a runtime configuration on first use and pauses before starting containers.
 
-## 2. Create the environment file
+## Configure the tunnel
+
+While setup waits, open a second terminal and edit the file it names.
 
 ```bash
-cp .env.example .env
-nano .env
+nano /opt/saas-data/config/aoede.env
 ```
 
-For the default Cloudflare Tunnel deployment, set at minimum:
+- Check that `SECRET_KEY` contains a unique generated secret. [Generate one](CONFIGURATION.md#generating-a-strong-secret_key) if it still contains the placeholder.
+- Set `DOMAIN` to your hostname without a scheme and `TUNNEL_TOKEN` to your tunnel token.
+- Replace example hosts in `ALLOWED_HOSTS`, retain needed local hosts and set `CORS_ORIGINS` to your exact origin, including `https://`.
+- Keep `COOKIE_SECURE=true` for HTTPS.
 
-```dotenv
-SECRET_KEY=replace_with_a_long_random_secret
-DOMAIN=aoede.example.com
-TUNNEL_TOKEN=your_cloudflare_tunnel_token
-COOKIE_SECURE=true
-```
+Save, return to setup and press Enter. Setup uses the runtime file directly and links `.env` to it when the local path is absent. If the runtime file already exists, setup skips this pause. Keep the original secret and a private copy of the configuration. The default stack publishes nginx on host port 80. Restrict inbound access at the host or network boundary if you want all traffic to go through the tunnel.
 
-Do not rotate `SECRET_KEY` casually after provider credentials have been saved: Aoede uses it for authentication-related signing and encryption of stored provider secrets.
+## First sign-in
 
-See [Configuration](CONFIGURATION.md) for the full environment reference.
-
-## 3. Run setup
+Choose to create an administrator when prompted. If you skipped it, [create one manually](ADMINISTRATION.md#create-an-admin-manually). Open your configured URL, sign in and visit **System Monitor → Overview**. If the URL does not respond, check the services from the inner folder.
 
 ```bash
-chmod +x setup.sh
-./setup.sh
+docker compose ps
+docker compose logs --tail=80 concierge tunnel
 ```
 
-The setup flow checks Docker, creates the persistent data directory, builds the stack, and can optionally create the first admin user and import an existing music library.
+[Import your music](IMPORTING-MUSIC.md) from a backed-up folder. The host importer moves the files. External metadata providers are optional and can be set up under [Integrations](CONFIGURATION.md#provider-settings).
 
-## 4. Open Aoede
-
-Open the URL configured for your deployment and sign in with the admin account created during setup.
-
-If you skipped admin creation during setup, use the admin creation command documented in [Administration](ADMINISTRATION.md).
-
-## 5. Configure discovery providers
-
-After logging in, open **Settings → Engine** and configure the providers you want to use:
-
-- YouTube cookies (`cookies.txt`) when needed for age-restricted content or CAPTCHA reduction.
-- Spotify Client ID and Client Secret.
-- Last.fm API key.
-- MusicBrainz requires no API key.
-- Recommended metadata priority: `spotify > lastfm > musicbrainz`.
-
-See [Configuration](CONFIGURATION.md) for details.
-
-## 6. Optional: import an existing library
-
-From the repository root:
-
-```bash
-./import_music.sh /path/to/your/music
-```
-
-Add `--enrich` to fill missing artwork and metadata with the providers configured in Aoede.
-
-Read [Importing Music](IMPORTING-MUSIC.md) before running this against a large collection because the importer moves source audio files into the shared pool.
-
-## Next steps
-
-- [Deployment](DEPLOYMENT.md)
-- [Configuration](CONFIGURATION.md)
-- [User Guide](USER-GUIDE.md)
-- [Backup & Restore](BACKUP-RESTORE.md)
-- [Security](SECURITY.md)
+[Client downloads](../README.md#listen-on-your-devices) · [Troubleshooting](TROUBLESHOOTING.md) · [Backups](BACKUP-RESTORE.md)

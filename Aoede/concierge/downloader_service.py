@@ -27,6 +27,17 @@ from sqlalchemy.orm import Session
 
 # Límite global de descargas simultáneas (ej. 3)
 download_semaphore = asyncio.Semaphore(settings.CONCURRENT_DOWNLOADS)
+_active_since = {}
+
+
+def remaining_seconds(job):
+    start = _active_since.get(job.id)
+    progress = job.progress_percent or 0
+    if start is None or not 5 <= progress < 100:
+        return None
+    elapsed = time.monotonic() - start
+    return max(1, round(elapsed * (100 - progress) / progress)) if elapsed >= 5 else None
+
 
 # Configuración de Logging
 logging.basicConfig(level=logging.INFO)
@@ -93,12 +104,17 @@ class DownloadManager:
     def _normalize_download_error(self, error: Exception | str) -> tuple[str, str]:
         message = str(error or "").strip()
         lower = message.lower()
-        if "storage limit" in lower or "pool limit" in lower:
+        if any(
+            term in lower
+            for term in ("storage limit", "pool limit", "library quota", "low disk space", "no space left")
+        ):
             return "storage_limit", message
         if self._is_youtube_age_gate_error(message):
             return "youtube_age_gate", message
         if self._is_youtube_bot_challenge_error(message):
             return "youtube_bot_challenge", message
+        if lower.startswith("youtube returned http 403"):
+            return "youtube_http_403", message
         if "rate/request limit" in lower or "rate limit" in lower:
             return "rate_limited", message
         if "missing 'genres'" in lower or 'missing "genres"' in lower or "keyerror: 'genres'" in lower:
@@ -205,10 +221,11 @@ class DownloadManager:
         file_hash: str,
         identity: dict | None,
         source_provider: str,
+        limit_gb: int,
     ):
         moved = False
         try:
-            manager.move_into_pool(source_path, final_path)
+            manager.move_into_pool(source_path, final_path, limit_gb=limit_gb)
             moved = True
             # Pull duration from the file itself — the importer does the
             # same. Without this, every download produced a Track row
@@ -353,30 +370,25 @@ class DownloadManager:
         return None
 
     def _resolve_cookie_file(self, temp_dir: str) -> str | None:
-        """
-        Resolve cookies source for yt-dlp/spotdl.
-        Priority:
-        1) Inline cookies from DB (BYOK textarea)
-        2) Legacy file path stored in DB
-        """
-        inline_cookies = getattr(self.settings, "youtube_cookies", None)
-        if inline_cookies:
-            cookie_path = os.path.join(temp_dir, "cookies.txt")
-            with open(cookie_path, "w", encoding="utf-8") as f:
-                f.write(inline_cookies)
-            return cookie_path
-
-        if self.settings.youtube_cookies_path and os.path.exists(self.settings.youtube_cookies_path):
-            return self.settings.youtube_cookies_path
-
-        return None
+        cookies = downloader_worker_client.read_youtube_cookies(self.settings)
+        if not cookies:
+            return None
+        # yt-dlp writes back to its cookie jar. Give each job its own copy.
+        cookie_path = os.path.join(temp_dir, ".cookies.txt")
+        with open(cookie_path, "w", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+            f.write(cookies + "\n")
+        return cookie_path
 
     async def process_download(self, job_id: int):
         # El semáforo asegura que solo N descargas se ejecuten al mismo tiempo
         async with download_semaphore:
             # Ejecutamos la lógica síncrona en un hilo para no bloquear el loop
             loop = asyncio.get_event_loop()
-            await loop.run_in_executor(None, self._process_download_sync, job_id)
+            _active_since[job_id] = time.monotonic()
+            try:
+                await loop.run_in_executor(None, self._process_download_sync, job_id)
+            finally:
+                _active_since.pop(job_id, None)
 
     def _process_download_sync(self, job_id: int):
         job = self.db.query(database.DownloadJob).filter(database.DownloadJob.id == job_id).first()
@@ -395,7 +407,7 @@ class DownloadManager:
         job.fallback_reason = None
         self.db.commit()
 
-        pool_root = "/saas-data/pool"
+        pool_root = manager.POOL_ROOT
 
         target_playlist = self._resolve_target_playlist(job)
 
@@ -428,7 +440,12 @@ class DownloadManager:
         # Reusing a local song needs no staging space. Recheck queued work just
         # before contacting a provider, even if the quota passed at submission.
         try:
-            storage_maintenance.require_free_space("/saas-data")
+            storage_maintenance.require_free_space(manager.pool_volume())
+            # A private directory on the data volume makes the final move a rename.
+            work_root = "/saas-data/download-work" if os.path.isdir("/saas-data/download-work") else None
+            storage_maintenance.require_free_space(work_root or tempfile.gettempdir())
+            if os.path.isdir(settings.DOWNLOADER_STAGING_ROOT):
+                storage_maintenance.require_free_space(settings.DOWNLOADER_STAGING_ROOT)
             used_gb, limit_gb, _ = manager.get_pool_status(self.db)
             if used_gb >= limit_gb:
                 raise OSError(f"Global storage limit reached ({limit_gb}GB). Please free some space.")
@@ -440,7 +457,7 @@ class DownloadManager:
             self.db.commit()
             return
 
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with tempfile.TemporaryDirectory(dir=work_root, prefix=f"aoede-{job_id}-") as temp_dir:
             try:
                 self._runtime_cookie_path = self._resolve_cookie_file(temp_dir)
                 # 2. DESCARGAR EN TEMP
@@ -560,7 +577,7 @@ class DownloadManager:
                             # Restore file from temp
                             pool_dir = os.path.dirname(final_path)
                             os.makedirs(pool_dir, exist_ok=True)
-                            shutil.move(filepath, final_path)
+                            manager.move_into_pool(filepath, final_path, limit_gb=limit_gb)
                     else:
                         # C. Move to Pool
                         safe_artist = (
@@ -587,6 +604,7 @@ class DownloadManager:
                         track = self._move_into_pool_and_create_track(
                             filepath,
                             final_path,
+                            limit_gb=limit_gb,
                             title=title,
                             artist=artist,
                             album=album,
@@ -1166,6 +1184,7 @@ class DownloadManager:
         is_playlist_url = "list=" in url
 
         client_strategies = [
+            {},
             {"player_client": ["web"], "skip": ["dash", "hls"]},
             {"player_client": ["web_embedded"], "skip": ["dash", "hls"]},
             {"player_client": ["ios", "web"], "skip": ["dash", "hls"]},
@@ -1173,6 +1192,7 @@ class DownloadManager:
             {"player_client": ["android_vr"], "skip": ["dash", "hls"]},
         ]
         age_gate_cookie_strategies = [
+            {},
             {"player_client": ["tv", "web_safari"], "skip": []},
             {"player_client": ["tv_embedded", "web_safari"], "skip": []},
             {"player_client": ["web_embedded", "web_safari"], "skip": []},
@@ -1210,8 +1230,11 @@ class DownloadManager:
         }
 
         retry_state = {"force_cookies": False}
+        youtube = str(url).startswith("ytsearch") or source_registry.infer_source(raw_url=url) == "youtube"
+        media_forbidden = False
 
         def run_with_cookie_mode(use_cookies: bool) -> bool:
+            nonlocal media_forbidden
             strategies = client_strategies
             if use_cookies and retry_state["force_cookies"]:
                 strategies = age_gate_cookie_strategies
@@ -1230,7 +1253,7 @@ class DownloadManager:
 
                     logger.info(
                         f"[Job {job_id}] Attempting download with Strategy {i + 1}"
-                        f" (cookies={'on' if use_cookies else 'off'}): {strategy_config['player_client']}"
+                        f" (cookies={'on' if use_cookies else 'off'}): {strategy_config.get('player_client', 'default')}"
                     )
 
                     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -1245,6 +1268,10 @@ class DownloadManager:
                         return True
                 except Exception as e:
                     err_str = str(e).lower()
+                    if youtube and re.search(r"\bhttp(?: error| status)? 403\b", err_str):
+                        media_forbidden = True
+                        logger.warning("[Job %s] YouTube returned HTTP 403 (cookies=%s)", job_id, use_cookies)
+                        continue
                     if self._is_youtube_age_gate_error(err_str):
                         if use_cookies:
                             self._set_last_reason(
@@ -1293,7 +1320,7 @@ class DownloadManager:
                 if run_with_cookie_mode(True):
                     return True
         else:
-            if run_with_cookie_mode(True):
+            if run_with_cookie_mode(bool(self._runtime_cookie_path)):
                 return True
             if self._runtime_cookie_path:
                 self._log(job_id, "Cookie-based download failed. Retrying without cookies...", 72)
@@ -1305,7 +1332,12 @@ class DownloadManager:
                         return True
 
         # If all strategies failed
-        if not self._last_download_reason:
+        if media_forbidden:
+            self._set_last_reason(
+                "YouTube returned HTTP 403 on a download attempt. Check a public video from the server and review "
+                "the downloader version, any account restrictions and the server's outbound connection."
+            )
+        elif not self._last_download_reason:
             self._set_last_reason("yt-dlp exhausted all download strategies.")
         logger.error(f"[Job {job_id}] All download strategies failed.")
         return False

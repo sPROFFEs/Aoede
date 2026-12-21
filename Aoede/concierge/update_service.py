@@ -29,7 +29,10 @@ from job_service import (
     update_admin_job_progress,
 )
 
-COMPOSE_UPDATE_TIMEOUT_SECONDS = 1000
+try:
+    COMPOSE_UPDATE_TIMEOUT_SECONDS = min(7200, max(300, int(os.getenv("COMPOSE_UPDATE_TIMEOUT_SECONDS", "2400"))))
+except ValueError:
+    COMPOSE_UPDATE_TIMEOUT_SECONDS = 2400
 DOCKER_PRUNE_TIMEOUT_SECONDS = 120
 HEALTH_CHECK_TIMEOUT_SECONDS = 180
 UPDATER_RUNTIME_GENERATION = 2
@@ -134,6 +137,7 @@ def _select_services_for_update(changed_files: list[str]) -> tuple[list[str], li
     concierge_backend_changed = compose_changed or any(
         (variant.endswith(".py") and "concierge/" in variant and "concierge/tests/" not in variant)
         or ops._path_matches_required_target(path, "concierge/requirements.txt")
+        or ops._path_matches_required_target(path, "concierge/requirements-spotdl.txt")
         or ops._path_matches_required_target(path, "concierge/Dockerfile")
         or ops._path_matches_required_target(path, "concierge/Dockerfile.updater")
         or ops._path_matches_required_target(path, "concierge/entrypoint.sh")
@@ -241,12 +245,21 @@ def _pending_update_services(db, before_job_id: int | None = None) -> tuple[list
         if not isinstance(details, dict) or not isinstance(details.get("services"), list):
             continue
         services = [name for name in ("concierge", "downloader", "nginx") if name in details["services"]]
-        if job.status == "completed":
+        # Legacy updaters sometimes accepted the old healthy containers after a timeout.
+        logs = details.get("logs")
+        timed_out = isinstance(logs, list) and any(
+            isinstance(log, dict)
+            and str(log.get("message", "")).startswith(
+                ("Compose update failed (exit 124)", "Compose command timed out")
+            )
+            for log in logs
+        )
+        if job.status == "completed" and not timed_out:
             completed.update(services)
-        elif job.status == "failed":
+        elif job.status == "failed" or timed_out:
             outstanding = [name for name in services if name not in completed]
             pending.extend(name for name in outstanding if name not in pending)
-            if outstanding and details.get("rebuild_required") is True:
+            if outstanding and (timed_out or details.get("rebuild_required") is True):
                 rebuild = True
     return pending, rebuild
 
@@ -561,6 +574,19 @@ def _running_container_ids(services):
     return {service: running.get(names[service]) for service in services}
 
 
+def worker_hashes():
+    root = ops.COMPOSE_PROJECT_ROOT / "downloader-worker"
+    try:
+        return {
+            name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+            for name in ("worker.py", "auth_browser.py", "requirements.txt", "requirements-spotdl.txt")
+        }
+    except OSError as exc:
+        raise RuntimeError(
+            f"Cannot read {exc.filename}. Check the Aoede workspace mount and restore the complete downloader-worker directory."
+        ) from exc
+
+
 def _worker_pin():
     requirements = ops.COMPOSE_PROJECT_ROOT / "downloader-worker" / "requirements.txt"
     match = re.search(r"^yt-dlp(?:\[[^]]+\])?==([0-9.]+)", requirements.read_text(), re.M)
@@ -605,7 +631,10 @@ def _run_post_update_health_check(
                             "required": downloader_required,
                         }
                         if expected_ytdlp and worker_status["available"]:
-                            actual = worker_response.json()["versions"]["yt-dlp"]
+                            report = worker_response.json()
+                            if report.get("source_hashes") != worker_hashes():
+                                return {"ok": False, "error": "Downloader files do not match the deployed checkout"}
+                            actual = report["versions"]["yt-dlp"]
                             worker_status["yt-dlp"] = actual
                             if actual != expected_ytdlp:
                                 return {
@@ -690,7 +719,12 @@ def _build_compose_update_args(rebuild_required: bool, services: list[str]) -> l
 
 
 def _run_compose_update(
-    job_id: int, changed_files: list[str], *, pending_services: list[str] | None = None, pending_rebuild: bool = False
+    job_id: int,
+    changed_files: list[str],
+    *,
+    pending_services: list[str] | None = None,
+    pending_rebuild: bool = False,
+    repair=False,
 ):
     services, deferred_services = _select_services_for_update(changed_files)
     for service in pending_services or []:
@@ -722,7 +756,11 @@ def _run_compose_update(
             rebuild_targets,
         )
 
+    if "downloader" in services:
+        worker_hashes()
     compose_args = _build_compose_update_args(rebuild_required, services)
+    if repair:
+        compose_args.remove("--remove-orphans")
     compose_phase = "build" if rebuild_required else "recreate"
     compose_progress = 80 if rebuild_required else 85
     compose_message = (
@@ -757,7 +795,7 @@ def _run_compose_update(
 
     heartbeat_state = {"last_elapsed": -1}
 
-    def _compose_wait_heartbeat(elapsed_seconds: int):
+    def _compose_wait_heartbeat(elapsed_seconds: int, step=None):
         if elapsed_seconds < 30:
             return
         minute_bucket = elapsed_seconds // 30
@@ -772,6 +810,8 @@ def _run_compose_update(
             progress = min(89, 85 + minute_bucket)
             message = f"Service recreate still running after {elapsed_seconds}s. Waiting for Docker to finish restarting {' '.join(services)}."
             phase = "recreate"
+        if step:
+            message += f" Docker step {step}."
         update_admin_job_progress(job_id, message=message, phase=phase, progress=progress, status="running")
 
     before_ids = _running_container_ids(services)
@@ -833,7 +873,7 @@ def _run_compose_update(
         )
         raise RuntimeError(f"health check failed: {health_result.get('error', 'unknown error')}")
 
-    if not rebuild_required:
+    if repair or not rebuild_required:
         return rebuild_required, health_result, normalized_changed_files, rebuild_targets
     update_admin_job_progress(job_id, message="Cleaning Docker cache", phase="cleanup", progress=97, status="running")
     try:
@@ -929,7 +969,7 @@ def _reclaim_zombie_admin_lock(db, threshold_seconds: int = ADMIN_LOCK_ZOMBIE_SE
     }
 
 
-def run_apply_update_job_from_updater(job_id: int, triggered_by: str | None):
+def run_apply_update_job_from_updater(job_id: int, triggered_by: str | None, *, repair=False):
     db = database.SessionLocal()
     temp_path = None
     try:
@@ -961,6 +1001,30 @@ def run_apply_update_job_from_updater(job_id: int, triggered_by: str | None):
                 status="failed",
                 progress=100,
                 finished=True,
+            )
+            return
+
+        if repair:
+            services = ["concierge", "downloader"]
+            update_admin_job_progress(
+                job_id,
+                message="Rebuilding installed services",
+                status="running",
+                phase="build",
+                progress=10,
+                extra={"services": services, "rebuild_required": True},
+            )
+            _, health, _, _ = _run_compose_update(
+                job_id, [], pending_services=services, pending_rebuild=True, repair=True
+            )
+            update_admin_job_progress(
+                job_id,
+                message="Installed services rebuilt and verified",
+                status="completed",
+                phase="done",
+                progress=100,
+                finished=True,
+                extra={"health_check": health},
             )
             return
 
@@ -1147,7 +1211,7 @@ def queue_check_update(triggered_by: str | None):
     return job_id
 
 
-def queue_apply_update(triggered_by: str | None):
+def queue_apply_update(triggered_by: str | None, *, repair=False):
     job_id = create_admin_job(
         "apply_update",
         triggered_by,
@@ -1161,7 +1225,7 @@ def queue_apply_update(triggered_by: str | None):
     )
     try:
         response = httpx.post(
-            ops.UPDATER_INTERNAL_URL,
+            ops.UPDATER_INTERNAL_URL + ("/repair" if repair else ""),
             headers={"Authorization": f"Bearer {get_internal_updater_token()}"},
             json={"job_id": job_id, "triggered_by": triggered_by},
             timeout=10.0,

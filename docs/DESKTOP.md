@@ -2,7 +2,7 @@
 
 Aoede Desktop is a lightweight wrapper for your server's web interface. Choose a server on first launch, then sign in with your Aoede account. The server supplies the interface, themes and music; the wrapper provides the application window.
 
-Desktop 1.2.11 accepts server addresses with a hostname and custom port, such as `aoede.example.com:8443`. Enter the full URL for a local server that uses HTTP. All icon variants derive from `branding/aoede.png`. See the [branding generation instructions](THEMES.md).
+Enter the full server URL, including any custom port. [Compare the desktop themes](SCREENSHOTS.md#desktop-web).
 
 ## Choose a download
 
@@ -10,12 +10,12 @@ Get the current packages from [GitHub Releases](https://github.com/sPROFFEs/Aoed
 
 | System | Release archive |
 |---|---|
-| Windows x64 | `aoede-win-x64.tar.gz` |
-| macOS, Apple silicon or Intel | `aoede-mac-universal.tar.gz` |
-| Linux x64 | `aoede-linux-x64.tar.gz` |
-| Linux ARM64 | `aoede-linux-arm64.tar.gz` |
+| Windows x64 | [aoede-win-x64.tar.gz](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-win-x64.tar.gz) |
+| macOS, Apple silicon or Intel | [aoede-mac-universal.tar.gz](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-mac-universal.tar.gz) |
+| Linux x64 | [aoede-linux-x64.tar.gz](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-linux-x64.tar.gz) |
+| Linux ARM64 | [aoede-linux-arm64.tar.gz](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-linux-arm64.tar.gz) |
 
-Separate macOS ARM64 and x64 archives may also be available. Extract the complete archive: the executable needs its accompanying resources. The macOS archive includes `Aoede.app`.
+macOS also has separate [Apple silicon](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-mac-arm64.tar.gz) and [Intel](https://github.com/sPROFFEs/Aoede/releases/latest/download/aoede-mac-x64.tar.gz) packages. Extract the complete archive: the executable needs its accompanying resources. The macOS archive includes `Aoede.app`.
 
 ## Install with the helper
 
@@ -56,5 +56,3 @@ That command uses the Linux installer's launcher. On macOS, run `/Applications/A
 The application checks for a matching desktop package and offers a manual download when an update is available. **About & updates** retains the release links. Desktop and server version numbers are separate: updating the wrapper does not update the server, and server UI fixes normally arrive when its interface is reloaded.
 
 Themes, playlists, lyrics and playback controls use the same frontend as the browser. See the [User Guide](USER-GUIDE.md) for those features, [Themes](THEMES.md) for appearance settings, and [Troubleshooting](TROUBLESHOOTING.md) for server or connection problems.
-
-Server releases and desktop binaries have independent versions. Server tags such as `v1.3.0` retain the existing compatible desktop assets. The Desktop Release workflow responds to `desktop-v*` tags or explicit workflow dispatch; dispatch with `release_tag` only when a desktop binary actually needs rebuilding.

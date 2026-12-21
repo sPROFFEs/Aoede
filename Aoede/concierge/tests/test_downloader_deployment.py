@@ -69,6 +69,8 @@ def test_all_compose_variants_include_isolated_downloader():
     ]
     for compose_path in compose_paths:
         payload = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+        for config in payload["services"].values():
+            assert config["logging"]["options"] == {"max-size": "10m", "max-file": "3"}
         service = payload["services"]["downloader"]
         assert "ports" not in service
         assert service["security_opt"] == ["no-new-privileges:true"]
@@ -319,6 +321,8 @@ def test_failed_deployment_survives_worker_only_success_and_up_to_date_checks(db
         return record
 
     job("completed", {"services": ["concierge", "downloader"]})
+    job("completed", {"services": ["concierge"], "logs": [{"message": "Compose update failed (exit 124)"}]})
+    assert update_service._pending_update_services(db_session) == (["concierge"], True)
     job("failed", {"services": ["concierge", "downloader", "updater", "tunnel"], "rebuild_required": True})
     job("completed", {"services": ["downloader"]})
     job("completed", {"message": "Already up to date"})
@@ -511,9 +515,10 @@ def test_update_verifies_worker_package(monkeypatch):
     class Worker:
         status_code = 200
         version = "old"
+        hashes = update_service.worker_hashes()
 
         def json(self):
-            return {"versions": {"yt-dlp": self.version}}
+            return {"versions": {"yt-dlp": self.version}, "source_hashes": self.hashes}
 
     def get(url, **options):
         if url.endswith("/login"):
@@ -526,6 +531,9 @@ def test_update_verifies_worker_package(monkeypatch):
     monkeypatch.setattr(update_service.httpx, "get", get)
     assert not update_service._run_post_update_health_check(True, pin)["ok"]
     Worker.version = pin
+    Worker.hashes["worker.py"] = "stale"
+    assert not update_service._run_post_update_health_check(True, pin)["ok"]
+    Worker.hashes = update_service.worker_hashes()
     assert update_service._run_post_update_health_check(True, pin)["ok"]
     result = update_service._run_post_update_health_check(True, pin, verify_nginx=True)
     assert result["ok"] and result["url"] == "http://concierge:8000/login"
@@ -608,3 +616,25 @@ def test_standalone_compose_resolves_mounts_via_sdk(monkeypatch, tmp_path):
     ops._run_compose_command(["up", "updater"])
     command = process_factory.call_args.args[0]
     assert command[:3] == ["docker-compose", "--project-directory", str(ops.COMPOSE_PROJECT_ROOT)]
+
+
+def test_repair_only_rebuilds_installed_services(monkeypatch):
+    commands = []
+    containers = iter(({"concierge": "a", "downloader": "b"}, {"concierge": "c", "downloader": "d"}))
+    monkeypatch.setattr(update_service.ops, "COMPOSE_PROJECT_ROOT", PROJECT_ROOT)
+    monkeypatch.setattr(update_service, "_running_container_ids", lambda _: next(containers))
+    monkeypatch.setattr(update_service, "update_admin_job_progress", lambda *a, **k: None)
+    monkeypatch.setattr(update_service.ops, "cleanup_stale_recreate_containers", lambda _: [])
+    monkeypatch.setattr(update_service, "_run_post_update_health_check", lambda **k: {"ok": True})
+    monkeypatch.setattr(
+        update_service.ops,
+        "_run_compose_command",
+        lambda args, **k: commands.append(args) or subprocess.CompletedProcess(args, 0),
+    )
+    monkeypatch.setattr(
+        update_service.subprocess, "run", lambda *a, **k: pytest.fail("No Git reset or host-wide prune")
+    )
+    update_service._run_compose_update(
+        1, [], pending_services=["concierge", "downloader"], pending_rebuild=True, repair=True
+    )
+    assert commands == [["up", "-d", "--force-recreate", "--build", "--no-deps", "concierge", "downloader"]]

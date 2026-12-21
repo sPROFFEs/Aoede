@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 import httpx
+import storage_maintenance
 from aoede_config import settings
 
 logger = logging.getLogger(__name__)
@@ -225,6 +226,9 @@ def _copy_outputs(job_id: str, files: list[str], destination: str) -> int:
             if target.exists() or target in reserved:
                 target = destination_root / f"{target.stem}_{uuid.uuid4().hex[:8]}{target.suffix}"
             staged = staging_root / target.name
+            storage_maintenance.require_free_space(
+                destination_root, storage_maintenance.MIN_FREE_BYTES + source.stat().st_size
+            )
             shutil.copy2(source, staged)
             planned.append((source, staged, target))
             reserved.add(target)
@@ -247,10 +251,10 @@ def _copy_outputs(job_id: str, files: list[str], destination: str) -> int:
         shutil.rmtree(staging_root, ignore_errors=True)
 
 
-def _read_youtube_cookies(user_settings) -> str | None:
-    inline = getattr(user_settings, "youtube_cookies", None)
+def read_youtube_cookies(user_settings) -> str | None:
+    inline = (getattr(user_settings, "youtube_cookies", None) or "").lstrip("\ufeff").strip()
     if inline:
-        return str(inline)
+        return inline.replace("\r\n", "\n")
     configured_path = getattr(user_settings, "youtube_cookies_path", None)
     if not configured_path:
         return None
@@ -260,18 +264,8 @@ def _read_youtube_cookies(user_settings) -> str | None:
             raise OSError("cookie file exceeds the 1 MiB worker limit")
         raw = cookie_path.read_bytes()
 
-        if raw.startswith(b"\xff\xfe"):
-            decoded = raw.decode("utf-16-le", errors="replace")
-        elif raw.startswith(b"\xfe\xff"):
-            decoded = raw.decode("utf-16-be", errors="replace")
-        elif raw.startswith(b"\xef\xbb\xbf"):
-            decoded = raw.decode("utf-8-sig", errors="replace")
-        else:
-            # yt-dlp requires Netscape format. If it's a binary sqlite file, this will garble it,
-            # but yt-dlp would reject it anyway. Text encodings often fallback cleanly.
-            decoded = raw.decode("utf-8", errors="ignore")
-
-        return decoded.replace("\r\n", "\n").strip()
+        encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        return raw.decode(encoding).replace("\r\n", "\n").strip() or None
     except (OSError, UnicodeError) as exc:
         logger.warning("Could not read configured YouTube cookies for the downloader worker: %s", exc)
         return None
@@ -330,7 +324,7 @@ def download_with_worker(manager, url: str, destination: str, aoede_job_id: int)
         "url": url,
         "spotify_client_id": getattr(user_settings, "spotify_client_id", None),
         "spotify_client_secret": getattr(user_settings, "spotify_client_secret", None),
-        "youtube_cookies": _read_youtube_cookies(user_settings),
+        "youtube_cookies": read_youtube_cookies(user_settings),
     }
     deadline = time.monotonic() + settings.DOWNLOADER_WORKER_JOB_TIMEOUT_SECONDS
     last_payload = None

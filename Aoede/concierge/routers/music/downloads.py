@@ -4,6 +4,7 @@ Download management endpoints.
 
 import logging
 import os
+import time
 from typing import Literal
 from urllib.parse import parse_qs, urlparse
 
@@ -69,6 +70,7 @@ def _serialize_download_job(job, target: str | None = None):
         "original_input_url": job.original_input_url or job.input_url,
         "status": job.status,
         "progress": job.progress_percent,
+        "eta_seconds": downloader_service.remaining_seconds(job),
         "filename": job.current_file,
         "track_title": job.requested_title,
         "requested_title": job.requested_title,
@@ -159,10 +161,20 @@ async def run_download_in_background(job_id: int, user_id: int):
         bg_db.close()
 
 
+_collection_eta = {}
+
+
 async def run_collection_downloads(job_ids: list[int], user_id: int):
     # ponytail: sequential batch, existing semaphore still bounds simultaneous users.
-    for job_id in job_ids:
-        await run_download_in_background(job_id, user_id)
+    started = time.monotonic()
+    for index, job_id in enumerate(job_ids):
+        elapsed = time.monotonic() - started
+        if index >= 2 and elapsed >= 5:
+            _collection_eta[job_id] = time.monotonic() + elapsed * (len(job_ids) - index) / index
+        try:
+            await run_download_in_background(job_id, user_id)
+        finally:
+            _collection_eta.pop(job_id, None)
 
 
 def _prune_terminal_download_jobs(db: Session, user_id: int, keep: int = DOWNLOAD_JOB_HISTORY_LIMIT):
@@ -260,6 +272,17 @@ async def collection_preview(request: Request, url: str = Query(max_length=2048)
         return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
 
 
+async def _quota_error(db):
+    try:
+        used, limit, _ = await run_in_threadpool(manager.get_pool_status, db)
+    except OSError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    if used >= limit:
+        return JSONResponse(
+            {"error": f"Global pool limit reached ({limit} GiB). Please delete some tracks."}, status_code=403
+        )
+
+
 @router.post("/api/download/collection")
 @limiter.limit("10/minute")
 async def import_collection(
@@ -268,9 +291,8 @@ async def import_collection(
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
-    used, limit, _ = await run_in_threadpool(manager.get_pool_status, db)
-    if used >= limit:
-        return JSONResponse({"error": "Global pool limit reached. Please delete some tracks."}, status_code=403)
+    if error := await _quota_error(db):
+        return error
     try:
         collection = await collection_service.resolve_collection(user, req.url)
         name = normalize_playlist_name(
@@ -349,11 +371,8 @@ async def trigger_download(
     _prune_terminal_download_jobs(db, user.id)
 
     # Pre-check global pool quota for immediate feedback
-    pool_usage = await run_in_threadpool(manager.get_pool_status, db)
-    if pool_usage[0] >= pool_usage[1]:  # used_gb >= limit_gb
-        return JSONResponse(
-            {"error": f"Global pool limit reached ({pool_usage[1]}GB). Please delete some tracks."}, status_code=403
-        )
+    if error := await _quota_error(db):
+        return error
 
     resolved_url, resolution_mode = await _resolve_download_url(user, req)
     if not source_registry.is_allowed_download_url(resolved_url):
@@ -444,11 +463,8 @@ async def retry_download(
         if active_jobs >= collection_service.MAX_COLLECTION_TRACKS:
             return JSONResponse({"error": "Your download queue is full."}, status_code=409)
 
-    pool_usage = await run_in_threadpool(manager.get_pool_status, db)
-    if pool_usage[0] >= pool_usage[1]:
-        return JSONResponse(
-            {"error": f"Global pool limit reached ({pool_usage[1]}GB). Please delete some tracks."}, status_code=403
-        )
+    if error := await _quota_error(db):
+        return error
 
     new_job = database.DownloadJob(
         user_id=user.id,
@@ -623,7 +639,11 @@ def list_download_jobs(request: Request, db: Session = Depends(get_db), playlist
         latest = {}
         for job in jobs:
             latest[job.target_position if job.target_position is not None else f"job:{job.id}"] = job
-        return JSONResponse([_serialize_download_job(job) for job in latest.values()])
+        rows = [_serialize_download_job(job) for job in latest.values()]
+        eta = next((_collection_eta.get(job.id) for job in jobs if job.id in _collection_eta), None)
+        if rows and eta:
+            rows[0]["collection_eta_seconds"] = max(1, round(eta - time.monotonic()))
+        return JSONResponse(rows)
 
     # Show in-flight jobs even when a large import has newer queued rows.
     active = (

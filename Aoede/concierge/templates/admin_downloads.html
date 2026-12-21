@@ -113,6 +113,7 @@
           <span>Session expiry</span>
           <strong data-provider-expiry>{{ provider.expires_at or 'Not connected' }}</strong>
         </div>
+        <p data-session-health>{% if provider.session_health %}{% if provider.session_health.failures %}Refresh failed · retry pending{% elif provider.session_health.last_renewal %}Renewed {{ provider.session_health.last_renewal }}{% endif %}{% endif %}</p>
         <div class="download-provider-actions">
           <span
             class="download-provider-unavailable"

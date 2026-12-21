@@ -110,10 +110,35 @@ def test_worker_output_path_cannot_escape_staging(tmp_path, monkeypatch):
 
 def test_worker_reads_uploaded_path_based_youtube_cookies(tmp_path):
     cookie_path = tmp_path / "youtube.cookies.txt"
-    cookie_path.write_text("# Netscape HTTP Cookie File\n.example.test\tTRUE", encoding="utf-8")
+    cookies = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE"
+    cookie_path.write_bytes(cookies.replace("\n", "\r\n").encode("utf-16"))
     user_settings = SimpleNamespace(youtube_cookies=None, youtube_cookies_path=str(cookie_path))
 
-    assert downloader_worker_client._read_youtube_cookies(user_settings) == cookie_path.read_text(encoding="utf-8")
+    assert downloader_worker_client.read_youtube_cookies(user_settings) == cookies
+    manager = object.__new__(downloader_service.DownloadManager)
+    manager.settings = user_settings
+    runtime_path = Path(manager._resolve_cookie_file(str(tmp_path)))
+    assert runtime_path != cookie_path
+    assert runtime_path.read_text(encoding="utf-8") == cookies + "\n"
+    assert runtime_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_legacy_youtube_uses_extractor_defaults_and_keeps_403(monkeypatch, tmp_path):
+    manager = _manager(monkeypatch, "legacy")
+    manager._runtime_cookie_path = None
+    calls = []
+
+    def ydl(options):
+        calls.append(options)
+        if len(calls) == 1:
+            raise RuntimeError("HTTP Error 403: Forbidden")
+        raise RuntimeError("No matching formats")
+
+    monkeypatch.setattr(downloader_service.yt_dlp, "YoutubeDL", ydl)
+    assert not manager._handle_ytdlp_robust("https://www.youtube.com/watch?v=fixture", str(tmp_path), 1)
+    assert calls[0]["extractor_args"] == {"youtube": {}}
+    assert all("cookiefile" not in options for options in calls)
+    assert manager._normalize_download_error(manager._last_download_reason)[0] == "youtube_http_403"
 
 
 def test_worker_protocol_rejects_malformed_payload_for_safe_fallback():
@@ -187,6 +212,7 @@ def test_worker_output_copy_rolls_back_partial_promotion(tmp_path, monkeypatch):
     destination = tmp_path / "destination"
     destination.mkdir()
     monkeypatch.setattr(downloader_worker_client.settings, "DOWNLOADER_STAGING_ROOT", str(staging_root))
+    monkeypatch.setattr(downloader_worker_client.storage_maintenance, "require_free_space", lambda *_: None)
     real_replace = downloader_worker_client.os.replace
     calls = 0
 

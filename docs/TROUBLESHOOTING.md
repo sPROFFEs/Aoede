@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with service state and concierge logs:
+Start in **System Monitor → Overview → Check connectivity**. Open **Diagnostics** for [request timing, incidents and peer health](ADMINISTRATION.md#system-monitor). Note the time and failing action. For host checks, run the following from the parent of the cloned repository.
 
 ```bash
 cd Aoede/Aoede
@@ -38,11 +38,13 @@ curl --max-time 10 -sS -o /dev/null -w "$format" https://music.example.com/login
 
 Look for `Server-Timing: aoede;dur=…`, measured in milliseconds up to the application's response headers. For playback, check the affected `/api/stream/` request in the browser's Network tab. A seek should return HTTP 206 with a `Content-Range` header. The timing header covers response preparation. The browser's transfer time also includes delivery of the audio bytes. If local and public requests are both slow, compare the application timing and Concierge logs. If only public requests slow down, correlate the timestamp with the tunnel logs. Share only statuses, timing and the relevant error, without cookies or authorization headers.
 
-## Android opens slowly or shows “Open directly”
+## Android connection problems
 
-Update both the APK (1.1.7 or newer) and backend. Older clients waited indefinitely for playback queue state before rendering Home, and Home waited for every feed, including federated party discovery. A restored settings/admin view could also show “Open directly” if a page request or redundant CDN script failed; Android's installed shell deliberately blocks those external vendor scripts.
+Check the same server URL in a browser on the phone and verify the configured server root. For a native sign-in version warning, [check the running API](ANDROID.md#install-and-update). For an older installed web client showing **Open directly**, install the [latest APK](ANDROID.md) after updating the server. Keep the existing app data if you need to migrate offline music.
 
-The updated APK starts on Home, bounds queue recovery, displays shelves independently and reuses its installed scripts. Failed settings/admin pages show their path and HTTP/network/timeout reason with Retry. A 401/403 bootstrap response still returns to login; a 5xx response never silently loads a cached account. If the error persists, report the displayed path/status and whether it happens on Wi-Fi, mobile data or both. The backend also moves pool filesystem measurement out of the bootstrap response; the initial quota is the last measurement, refreshed for subsequent launches.
+## Another player is missing
+
+Enable [Connect](USER-GUIDE.md#aoede-connect) on both devices, sign in with the same account and keep both apps open. Leave any Party Room or Wrapped story and start a local library track. Wait a few seconds and open **Playback devices** again.
 
 ## Downloads fail
 
@@ -62,6 +64,22 @@ docker compose logs -f concierge downloader
 ```
 
 The global Downloads panel includes the selected engine, fallback and error details for a failed job. Use those details before changing provider policy.
+
+## Downloader update fails
+
+Check the last failed step in **System Monitor → Updates**. From the directory containing `docker-compose.yaml`, check the files in the build context.
+
+```bash
+ls -l downloader-worker/requirements.txt downloader-worker/requirements-spotdl.txt
+docker compose config --quiet
+docker compose ps
+```
+
+- **COPY** or **file not found** during build — verify that the checkout includes both files and that the downloader build context is `./downloader-worker`.
+- **pip install** — look for the first package, network or disk error above the final exit code.
+- **Health check** — check the updater’s mounted source directory and compare the reported yt-dlp version in Download Manager with the version pinned in `downloader-worker/requirements.txt`.
+
+A successful Git pull alone cannot confirm that a new container started. Fix the failed step, apply the update again and verify the running version.
 
 ## Downloader worker is unavailable
 
@@ -127,25 +145,25 @@ The **Connected** label refreshes when the Download Manager loads, when you sele
 
 ## Age-restricted YouTube content fails
 
-Export a fresh Netscape-format `cookies.txt` from a logged-in browser session and upload it again in **Settings → Engine**.
+Export a fresh Netscape-format `cookies.txt` from a logged-in browser session and upload it again in **Settings → YouTube authentication**.
 
 Treat this file as a credential and never commit it.
 
+## YouTube downloads report HTTP 403
+
+- If the request fails before a job appears, check the response from Aoede. A full music pool or a browser/proxy access error can also return HTTP 403. The storage limit is shown in System Monitor.
+- If there is a failed job, open its details in Downloads and check the error and fallback messages. Test a public video without sign-in requirements, then compare the same video from a second Aoede account on the same server. If both fail, check the installed yt-dlp version in Download Manager and the server's outbound connection to YouTube. Both accounts use the server's connection for downloads.
+- If only one account or restricted videos fail, check that the YouTube account can play the video and that the uploaded file is a current Netscape-format `cookies.txt`. A successful metadata lookup or search does not guarantee that YouTube will serve the audio.
+
+YouTube can reject media requests even with valid cookies. See the [yt-dlp YouTube extractor notes](https://github.com/yt-dlp/yt-dlp/wiki/Extractors) and the [yt-dlp list of known YouTube issues](https://github.com/yt-dlp/yt-dlp/issues/3766). Share the job details without cookies or signed media URLs when reporting a failure.
+
 ## Covers are missing
 
-Configure Spotify and/or Last.fm in **Settings → Engine** and check provider connectivity. Metadata priority can also affect which provider is used first.
+Configure Spotify and/or Last.fm in **Settings → Integrations** and check provider connectivity. Metadata priority can also affect which provider is used first.
 
 ## Permission errors under the data root
 
-For the default data root, the project documents:
-
-```bash
-sudo chown -R 1000:1000 /opt/saas-data
-sudo find /opt/saas-data -type d -exec chmod 750 {} +
-sudo find /opt/saas-data -type f -exec chmod 640 {} +
-```
-
-If you use a custom `HOST_DATA_ROOT`, substitute that path.
+Identify the exact path in the service logs and check its owner, group and mode against the affected container. The worker, user instances and Concierge can require different permissions. Restore the affected path from a known-good configuration. Avoid applying one owner or mode recursively to the whole data root.
 
 ## Backend cannot control Docker
 
@@ -195,10 +213,10 @@ Use the Let's Encrypt staging endpoint while debugging repeated issuance attempt
 Before retrying:
 
 ```bash
-./import_music.sh --help
+bash import_music.sh --help
 ```
 
-Use `--dry-run` and a small test folder. Remember that the importer moves source audio into the shared pool.
+Test with a copy. [The importer moves source files even with `--dry-run`](IMPORTING-MUSIC.md#import-local-files).
 
 ## Still stuck?
 
@@ -207,7 +225,7 @@ Collect these before opening an issue:
 ```bash
 docker compose ps
 docker compose logs --tail=200 concierge
-docker compose config
+docker compose config --quiet
 ```
 
 Remove secrets, private domain information, tokens, cookies and personal library data before sharing logs publicly.
