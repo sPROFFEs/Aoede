@@ -714,7 +714,7 @@ def _build_compose_update_args(rebuild_required: bool, services: list[str]) -> l
     # unrelated images into this update.
     compose_args = ["up", "-d", "--force-recreate"]
     if rebuild_required:
-        compose_args.append("--build")
+        compose_args.append("--no-build")
     return [*compose_args, "--no-deps", "--remove-orphans", *services]
 
 
@@ -793,34 +793,51 @@ def _run_compose_update(
     if cleaned_before:
         update_admin_job_progress(job_id, message=f"Removed stale recreate containers: {', '.join(cleaned_before)}")
 
-    heartbeat_state = {"last_elapsed": -1}
+    def run_phase(args, phase, label, start, end):
+        last_bucket = 0
 
-    def _compose_wait_heartbeat(elapsed_seconds: int, step=None):
-        if elapsed_seconds < 30:
-            return
-        minute_bucket = elapsed_seconds // 30
-        if minute_bucket == heartbeat_state["last_elapsed"]:
-            return
-        heartbeat_state["last_elapsed"] = minute_bucket
-        if rebuild_required:
-            progress = min(89, 80 + minute_bucket)
-            message = f"Container build still running after {elapsed_seconds}s. Waiting for Docker to finish rebuilding {' '.join(services)}."
-            phase = "build"
-        else:
-            progress = min(89, 85 + minute_bucket)
-            message = f"Service recreate still running after {elapsed_seconds}s. Waiting for Docker to finish restarting {' '.join(services)}."
-            phase = "recreate"
-        if step:
-            message += f" Docker step {step}."
-        update_admin_job_progress(job_id, message=message, phase=phase, progress=progress, status="running")
+        def heartbeat(elapsed, step=None):
+            nonlocal last_bucket
+            bucket = elapsed // 30
+            if bucket <= last_bucket:
+                return
+            last_bucket = bucket
+            message = f"{label} · {elapsed}s elapsed"
+            if step:
+                message += f" · Docker step {step}"
+            update_admin_job_progress(
+                job_id, message=message, phase=phase, status="running", progress=min(end, start + bucket)
+            )
+
+        update_admin_job_progress(job_id, message=label, phase=phase, progress=start, status="running")
+        return ops._run_compose_command(
+            args, check=False, timeout_seconds=COMPOSE_UPDATE_TIMEOUT_SECONDS, on_wait=heartbeat
+        )
+
+    # Give each image a full deadline. Keep all existing services live until every build succeeds.
+    if rebuild_required:
+        for index, service in enumerate(("downloader", "concierge")):
+            if service not in services:
+                continue
+            prefix = "downloader-worker/" if service == "downloader" else "concierge/"
+            if not (
+                pending_rebuild
+                and service in (pending_services or [])
+                or "docker-compose.yaml" in rebuild_targets
+                or any(target.startswith(prefix) for target in rebuild_targets)
+            ):
+                continue
+            start = 80 + index * 4
+            build = run_phase(["build", service], "build", f"Building {service}", start, start + 3)
+            _log_command_result(job_id, f"Build {service}", build)
+            if build.returncode:
+                reason = "timed out" if build.returncode == 124 else f"failed (exit {build.returncode})"
+                raise RuntimeError(
+                    f"Building {service} {reason}. No services were replaced. Retry to reuse cached layers."
+                )
 
     before_ids = _running_container_ids(services)
-    completed = ops._run_compose_command(
-        compose_args,
-        check=False,
-        timeout_seconds=COMPOSE_UPDATE_TIMEOUT_SECONDS,
-        on_wait=_compose_wait_heartbeat,
-    )
+    completed = run_phase(compose_args, "recreate", f"Restarting {' '.join(services)}", 88, 89)
     _log_command_result(job_id, "Compose update", completed)
     compose_error = (completed.stderr or completed.stdout or "docker compose up failed").strip()
     if completed.returncode != 0:

@@ -305,7 +305,7 @@ def test_compose_update_forces_runtime_recreation_for_bind_mounted_source():
         "up",
         "-d",
         "--force-recreate",
-        "--build",
+        "--no-build",
         "--no-deps",
         "--remove-orphans",
         "concierge",
@@ -391,7 +391,7 @@ def test_retry_deploys_pending_runtime_when_git_is_current(db_session, monkeypat
         update_service.subprocess, "run", lambda args, **_: subprocess.CompletedProcess(args, 0, "", "")
     )
     update_service.run_apply_update_job_from_updater(job_id, "test-admin")
-    assert commands == [update_service._build_compose_update_args(True, ["concierge"])]
+    assert commands == [["build", "concierge"], update_service._build_compose_update_args(True, ["concierge"])]
     assert progress[-1]["status"] == "completed", progress[-1]
     assert progress[-1]["extra"]["after"]["update_available"] is False
     assert any(item.get("extra", {}).get("services") == ["concierge"] for item in progress)
@@ -637,4 +637,42 @@ def test_repair_only_rebuilds_installed_services(monkeypatch):
     update_service._run_compose_update(
         1, [], pending_services=["concierge", "downloader"], pending_rebuild=True, repair=True
     )
-    assert commands == [["up", "-d", "--force-recreate", "--build", "--no-deps", "concierge", "downloader"]]
+    assert commands == [
+        ["build", "downloader"],
+        ["build", "concierge"],
+        ["up", "-d", "--force-recreate", "--no-build", "--no-deps", "concierge", "downloader"],
+    ]
+
+
+def test_second_image_timeout_never_replaces_running_services(monkeypatch):
+    commands = []
+
+    def compose(args, **opts):
+        assert opts["timeout_seconds"] == update_service.COMPOSE_UPDATE_TIMEOUT_SECONDS
+        commands.append(args)
+        opts["on_wait"](45, "3/14")
+        return subprocess.CompletedProcess(args, 124 if args[-1] == "concierge" else 0, "", "")
+
+    monkeypatch.setattr(update_service.ops, "COMPOSE_PROJECT_ROOT", PROJECT_ROOT)
+    monkeypatch.setattr(update_service, "update_admin_job_progress", lambda *a, **k: None)
+    monkeypatch.setattr(update_service.ops, "cleanup_stale_recreate_containers", lambda _: [])
+    monkeypatch.setattr(update_service.ops, "_run_compose_command", compose)
+    with pytest.raises(RuntimeError, match="concierge timed out"):
+        update_service._run_compose_update(1, ["Aoede/docker-compose.yaml"])
+    assert commands == [["build", "downloader"], ["build", "concierge"]]
+
+
+def test_worker_only_build_has_own_deadline_and_leaves_backend_image_untouched(monkeypatch):
+    commands = []
+
+    def compose(args, **opts):
+        commands.append(args)
+        return subprocess.CompletedProcess(args, 124, "", "")
+
+    monkeypatch.setattr(update_service.ops, "COMPOSE_PROJECT_ROOT", PROJECT_ROOT)
+    monkeypatch.setattr(update_service, "update_admin_job_progress", lambda *a, **k: None)
+    monkeypatch.setattr(update_service.ops, "cleanup_stale_recreate_containers", lambda _: [])
+    monkeypatch.setattr(update_service.ops, "_run_compose_command", compose)
+    with pytest.raises(RuntimeError, match="downloader timed out"):
+        update_service._run_compose_update(1, ["Aoede/concierge/main.py", "Aoede/downloader-worker/worker.py"])
+    assert commands == [["build", "downloader"]]

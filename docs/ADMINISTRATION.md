@@ -114,7 +114,7 @@ Aoede checks for leftovers a minute after startup and then every six hours. **Ov
 
 Compose rotates each service’s Docker logs at 10 MiB and retains up to three files. Existing containers adopt this setting when recreated. An update leaves a running tunnel alone. The Docker disk figures describe the whole host and the storage cleanup button leaves Docker objects alone.
 
-If the backend or downloader is stale, use **Updates → Repair installation** after downloads finish. It rebuilds both services from installed files and interrupts playback. It does not fetch another revision or migrate the database. Use **Apply Update** for new revisions. The updater accepts `COMPOSE_UPDATE_TIMEOUT_SECONDS` (default 2400, range 300–7200).
+If the backend or downloader is stale, use **Updates → Repair installation** after downloads finish. It rebuilds both services from installed files and interrupts playback. It does not fetch another revision or migrate the database. Use **Apply Update** for new revisions. The updater builds affected images one at a time before restarting services. Each build and the restart get separate time limits of `COMPOSE_UPDATE_TIMEOUT_SECONDS` (default 2400, range 300–7200). Retrying a failed build reuses Docker’s cached layers.
 
 ### Wrapped generation and stories
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import tempfile
@@ -361,6 +362,7 @@ def _run_compose_command(
             try:
                 process = subprocess.Popen(
                     cmd,
+                    start_new_session=True,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
@@ -397,7 +399,11 @@ def _run_compose_command(
                             except Exception:
                                 pass
                         if timeout_seconds is not None and (time.monotonic() - started_at) >= timeout_seconds:
-                            process.kill()
+                            # Docker CLI can spawn a Compose plugin which inherits the output pipes.
+                            try:
+                                os.killpg(process.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
                             stdout_text, stderr_text = process.communicate()
                             stderr = f"Command timed out after {timeout_seconds}s"
                             if stderr_text:
