@@ -14,9 +14,9 @@ export function initSystemMonitor(root = document) {
     try {
       const response = await fetch('/admin/api/installation');
       if (!response.ok) throw new Error();
-      output.textContent = Object.entries(await response.json())
-        .map(([k, v]) => k + ' · ' + v)
-        .join('\n');
+      output.innerHTML = Object.entries(await response.json())
+        .map(([k, v]) => `<div><span>${escHtml(k)}</span><b>${escHtml(String(v))}</b></div>`)
+        .join('');
     } catch {
       output.textContent = 'Inspection unavailable. Try again later.';
     } finally {

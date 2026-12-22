@@ -1366,14 +1366,14 @@
     }
 }
 
-/* ─────────────────────────────────────────────────────────────────────────
+/*
  *  FLAT REDESIGN  —  System Monitor + Admin Panel
  *  Inspired by the Spotify settings layout: no card boxes, just sections
  *  with a heading and a vertical list of "setting rows". Original rules
  *  above are kept intact; the rules in this block override them where it
  *  matters. To revert this redesign, delete everything from this banner
  *  down to the end of file.
- * ───────────────────────────────────────────────────────────────────────*/
+ * */
 
 /* Page container — fills the available area; no max-width centering.
  * Both shells use display:grid so the section gap actually applies — the
@@ -1390,7 +1390,7 @@
     gap: 40px;
 }
 
-/* ── Section panels: no box, just a heading and content ─────────────── */
+/* Section panels: no box, just a heading and content */
 .monitor-panel,
 .admin-panel {
     background: transparent !important;
@@ -1426,7 +1426,7 @@
     gap: 14px;
 }
 
-/* ── Two-column grids stay 2-col on desktop, become 1-col below ────── */
+/* Two-column grids stay 2-col on desktop, become 1-col below */
 .monitor-grid.columns-2,
 .monitor-grid.columns-3 {
     gap: 48px 32px;
@@ -1438,10 +1438,10 @@
     }
 }
 
-/* ── KV "rows": label left, value right (only inside .monitor-kv-grid)
+/* KV "rows": label left, value right (only inside .monitor-kv-grid)
    We deliberately scope this with the parent so backup slots — which are
    <article class="monitor-kv"> living inside .monitor-backup-grid with
-   many children — are NOT affected. ────────────────────────────────── */
+   many children — are NOT affected. */
 .monitor-kv-grid {
     display: flex;
     flex-direction: column;
@@ -1484,7 +1484,7 @@
     font-weight: 600;
 }
 
-/* ── KPI stats: keep the grid layout, drop the box ──────────────────── */
+/* KPI stats: keep the grid layout, drop the box */
 .monitor-card {
     background: transparent !important;
     border: 0 !important;
@@ -1495,7 +1495,7 @@
 .monitor-card-value strong { font-size: 2.2rem; }
 .monitor-progress { height: 4px; }
 
-/* ── Buttons: ghost style by default, fill on hover ─────────────────── */
+/* Buttons: ghost style by default, fill on hover */
 .monitor-button,
 .monitor-form button,
 .monitor-secondary,
@@ -1543,11 +1543,11 @@
     background: #34d07c !important;
 }
 
-/* ── Backup slots: each <article.monitor-kv> is a self-contained block.
+/* Backup slots: each <article.monitor-kv> is a self-contained block.
    We re-style it as a 2-col mini-grid: max-content for labels (Size /
    Created / Source / Status) + 1fr for values. The slot-head spans both
    columns at the top so the filename + restore button sit on their own
-   row with full width to breathe. ─────────────────────────────────── */
+   row with full width to breathe. */
 .monitor-backup-grid {
     display: flex;
     flex-direction: column;
@@ -1596,7 +1596,7 @@
     word-break: normal;
 }
 
-/* ── Job rows ────────────────────────────────────────────────────────── */
+/* Job rows */
 .monitor-job {
     background: transparent !important;
     border: 0 !important;
@@ -1605,7 +1605,7 @@
     padding: 12px 0 !important;
 }
 
-/* ── Form inputs: subtler chrome ────────────────────────────────────── */
+/* Form inputs: subtler chrome */
 .monitor-input,
 .monitor-select,
 .admin-input-wrap {
@@ -1619,7 +1619,7 @@
     background: rgba(255, 255, 255, 0.06) !important;
 }
 
-/* ── User table — strip cardish chrome ──────────────────────────────── */
+/* User table — strip cardish chrome */
 .admin-users-table th {
     color: var(--admin-muted);
     font-weight: 500;
@@ -1636,7 +1636,7 @@
 .admin-users-table th:last-child,
 .admin-users-table td:last-child  { padding-right: 0 !important; }
 
-/* ── Toasts: keep tinted, just lose the heavy border ────────────────── */
+/* Toasts: keep tinted, just lose the heavy border */
 .monitor-toast,
 .admin-toast {
     background: rgba(255, 255, 255, 0.03);
@@ -1650,11 +1650,11 @@
 .monitor-toast span,
 .admin-toast span { color: var(--monitor-text, #f3f4f6); }
 
-/* ─────────────────────────────────────────────────────────────────────────
+/*
  *  FLAT REDESIGN — Update / Job progress page
  *  Same flat treatment as system_monitor + admin_panel: no card boxes,
  *  just sections separated by hairlines and plenty of whitespace.
- * ───────────────────────────────────────────────────────────────────────*/
+ * */
 
 /* Panel: drop the box */
 .update-panel {
@@ -1779,7 +1779,7 @@
     font-size: .75rem;
 }
 
-/* ── Near-real-time user statistics ────────────────────────────────── */
+/* Near-real-time user statistics */
 .monitor-user-statistics .monitor-panel-header {
     align-items: flex-end;
 }
@@ -1967,3 +1967,82 @@
 [data-duplicate-group][hidden] { display: none !important; }
 .admin-library-actions > label { display: grid; gap: 6px; flex: 1; min-width: min(220px, 100%); }
 .admin-library-actions > [role="status"] { color: var(--admin-muted); font-size: .85rem; }
+
+.system-monitor {
+    font-variant-numeric: lining-nums tabular-nums;
+}
+.admin-shell :is(.admin-shell-btn, .admin-secondary-btn, .admin-danger-btn, .admin-submit),
+.system-monitor :is(.monitor-button, .monitor-form button, .monitor-primary, .monitor-secondary, .monitor-danger, .monitor-warning) {
+    max-width: 100%;
+    min-width: 0;
+    height: auto;
+    padding-block: 9px;
+    line-height: 1.3;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+}
+.admin-shell :is(button, .admin-shell-btn) > svg,
+.system-monitor :is(button, .monitor-button) > svg { flex: none; }
+.system-monitor [data-settings-panel="diagnostics"] {
+    container-type: inline-size;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.system-monitor [data-settings-panel="diagnostics"] > :is(h2,h3) {
+    margin: 28px 0 8px;
+    line-height: 1.2;
+}
+.system-monitor [data-settings-panel="diagnostics"] > h2:first-child { margin-top: 0; }
+.system-monitor [data-settings-panel="diagnostics"] > p {
+    color: var(--monitor-muted);
+    line-height: 1.5;
+    margin-bottom: 16px;
+}
+.monitor-report {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    color: var(--monitor-text);
+    font-size: .875rem;
+}
+.monitor-report :is(th, td) {
+    padding: 10px 6px;
+    border-bottom: 1px solid var(--monitor-border);
+    text-align: right;
+}
+.monitor-report th:first-child { width: 36%; text-align: left; }
+.monitor-report thead, #installation-results span { color: var(--monitor-muted); }
+.monitor-report td, #installation-results b, .monitor-reading {
+    font-family: ui-monospace, monospace;
+}
+.system-monitor .monitor-reading, #installation-results > div {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+}
+.monitor-reading b { color: var(--monitor-text); }
+#installation-results > div {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--monitor-border);
+}
+#installation-results b { margin-left: auto; text-align: right; }
+@container (max-width: 740px) {
+    .monitor-report thead { position: absolute; clip-path: inset(100%); }
+    .monitor-report :is(tbody, tr, th:first-child) { display: block; width: auto; }
+    .monitor-report tbody th:first-child { padding: 12px 0 6px; border: 0; }
+    .monitor-report td {
+        display: grid;
+        grid-template-columns: 40% 1fr;
+        gap: 8px;
+        padding: 4px 0;
+        border: 0;
+    }
+    .monitor-report td::before {
+        content: attr(data-label);
+        text-align: left;
+        color: var(--monitor-muted);
+    }
+    .monitor-report tr { border-bottom: 1px solid var(--monitor-border); padding-bottom: 8px; }
+}
