@@ -222,3 +222,33 @@ def test_volume_and_quota_headroom_are_independent(tmp_path, monkeypatch):
     assert storage_maintenance.pool_reserve(5 * 1024**3) == 1024**3
     assert storage_maintenance.pool_reserve(500 * 1024**3) == 16 * 1024**3
     assert report["Eligible for cleanup (estimate)"] == "4.00 MiB"
+
+
+def test_build_cache_cleaner_respects_admin_lock_and_reports_reclaimed_space(monkeypatch, db_session):
+    from unittest.mock import MagicMock, patch
+
+    with patch("docker.from_env"):
+        from routers import admin
+
+    client = MagicMock()
+    client.api.prune_builds.return_value = {"SpaceReclaimed": 2 * 1024**2}
+    monkeypatch.setattr(admin.manager, "client", client)
+    session_factory = MagicMock()
+    session_factory.return_value.__enter__.return_value = db_session
+    monkeypatch.setattr(admin.database, "SessionLocal", session_factory)
+    acquire = MagicMock(side_effect=[False, True])
+    release = MagicMock()
+    progress = MagicMock()
+    monkeypatch.setattr(admin.operations_service, "acquire_lock", acquire)
+    monkeypatch.setattr(admin.operations_service, "release_lock", release)
+    monkeypatch.setattr(admin.operations_service, "update_admin_job_progress", progress)
+
+    admin._run_build_cache_cleanup(1)
+    client.api.prune_builds.assert_not_called()
+    assert progress.call_args.kwargs["status"] == "failed"
+
+    admin._run_build_cache_cleanup(2)
+    client.api.prune_builds.assert_called_once_with(filters={"until": "168h"})
+    release.assert_called_with(db_session, 2)
+    assert progress.call_args.kwargs["status"] == "completed"
+    assert progress.call_args.kwargs["extra"]["bytes_freed"] == 2 * 1024**2

@@ -3021,6 +3021,14 @@ class NativeTools(private val ui: NativeUi) {
                     ui.request("/admin/system/purge-storage", done = { system() })
                 }
             }
+            ui.button("Clean Docker build cache", operations) {
+                ui.confirm(
+                    "Clean Docker build cache",
+                    "Remove unused Docker build cache older than seven days on this host? Future builds may take longer. Check Jobs for the result.",
+                ) {
+                    ui.request("/admin/system/clean-build-cache", done = { system() })
+                }
+            }
             val stats = group()
             userStatistics(stats, owner)
             val updates = group()

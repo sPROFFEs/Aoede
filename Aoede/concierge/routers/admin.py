@@ -1031,6 +1031,49 @@ def purge_storage(background_tasks: BackgroundTasks, admin: database.User = Depe
     return RedirectResponse(f"/admin/system?msg=Storage cleanup queued as job {job_id}", status_code=303)
 
 
+def _run_build_cache_cleanup(job_id: int):
+    with database.SessionLocal() as db:
+        try:
+            if not operations_service.acquire_lock(db, job_id):
+                raise RuntimeError("Another admin operation is already running. Retry after it completes.")
+            operations_service.update_admin_job_progress(
+                job_id, status="running", message="Cleaning unused Docker build cache", phase="cleanup", progress=25
+            )
+            result = manager.client.api.prune_builds(
+                filters={"until": f"{update_service.BUILD_CACHE_RETENTION_DAYS * 24}h"}
+            )
+            freed_bytes = result["SpaceReclaimed"]
+            operations_service.update_admin_job_progress(
+                job_id,
+                status="completed",
+                phase="completed",
+                message=f"Docker build cache cleanup freed {freed_bytes / 1024**2:.2f} MiB",
+                progress=100,
+                extra={"bytes_freed": freed_bytes},
+                finished=True,
+            )
+        except Exception as exc:
+            operations_service.update_admin_job_progress(
+                job_id,
+                status="failed",
+                message=f"Docker cache cleanup failed: {exc}",
+                phase="failed",
+                progress=100,
+                finished=True,
+            )
+        finally:
+            operations_service.release_lock(db, job_id)
+
+
+@router.post("/system/clean-build-cache")
+def clean_build_cache(background_tasks: BackgroundTasks, admin: database.User = Depends(get_current_admin)):
+    job_id = operations_service.create_admin_job(
+        "build_cache_cleanup", admin.username, "Docker build cache cleanup queued", {"phase": "queued", "progress": 0}
+    )
+    background_tasks.add_task(_run_build_cache_cleanup, job_id)
+    return RedirectResponse(f"/admin/system?msg=Docker build cache cleanup queued as job {job_id}", status_code=303)
+
+
 @router.post("/system/pool-limit")
 async def update_pool_limit(admin: database.User = Depends(get_current_admin)):
     # Older Android clients may still submit the retired form.

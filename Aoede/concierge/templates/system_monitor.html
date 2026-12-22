@@ -230,6 +230,11 @@
                 <form action="/admin/system/purge-storage" method="post" class="monitor-form" data-confirm="{{ _('monitor.purge_confirm') }}" data-title="Purge storage residue">
                     <button type="submit" class="monitor-warning"><i data-lucide="trash-2"></i><span>{{ _("monitor.purge_trash") }}</span></button>
                 </form>
+                <form action="/admin/system/clean-build-cache" method="post" class="monitor-form"
+                    data-title="Clean Docker build cache"
+                    data-confirm="Remove unused Docker build cache older than seven days on this host? Future builds may take longer. Check Jobs for the space recovered.">
+                    <button type="submit" class="monitor-warning"><i data-lucide="trash-2"></i><span>Clean Docker build cache</span></button>
+                </form>
             </div>
         </article>
     </section>
