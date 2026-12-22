@@ -387,10 +387,18 @@ def test_retry_deploys_pending_runtime_when_git_is_current(db_session, monkeypat
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(update_service.ops, "_run_compose_command", compose)
-    monkeypatch.setattr(
-        update_service.subprocess, "run", lambda args, **_: subprocess.CompletedProcess(args, 0, "", "")
-    )
+
+    def prune(args, **_):
+        if args[1] == "builder":
+            assert args[-1] == "until=168h"
+            return subprocess.CompletedProcess(args, 0, "Total:   0B\n", "")
+        return subprocess.CompletedProcess(args, 0, "Deleted Images:\nTotal reclaimed space: 3.2GB\n", "")
+
+    monkeypatch.setattr(update_service.subprocess, "run", prune)
     update_service.run_apply_update_job_from_updater(job_id, "test-admin")
+    messages = [item.get("message") for item in progress]
+    assert "Docker image prune reclaimed 3.2GB" in messages
+    assert "Docker builder prune reclaimed 0B" in messages
     assert commands == [["build", "concierge"], update_service._build_compose_update_args(True, ["concierge"])]
     assert progress[-1]["status"] == "completed", progress[-1]
     assert progress[-1]["extra"]["after"]["update_available"] is False

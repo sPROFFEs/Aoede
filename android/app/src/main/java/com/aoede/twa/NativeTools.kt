@@ -2945,6 +2945,12 @@ class NativeTools(private val ui: NativeUi) {
                 metrics.removeAllViews()
                 result.optJSONObject("disk")?.let { disk ->
                     val low = disk.optBoolean("low")
+                    if (disk.has("available_gb") && disk.has("reserve_gb"))
+                        ui.label(
+                            "${disk.optDouble("available_gb")} GiB available for music · ${disk.optDouble("reserve_gb")} GiB reserved" +
+                                "\nAutomatic reserve for updates and other writes (10%, 1–16 GiB).",
+                            14, metrics, ui.muted,
+                        )
                     ui.label(
                         "${disk.optDouble("free_gb")} GiB free on library volume" + if (low) " · Low space" else "",
                         14, metrics, if (low) 0xffdc2626.toInt() else ui.muted,
@@ -2970,7 +2976,7 @@ class NativeTools(private val ui: NativeUi) {
                 )
                 monitorMetric(
                     metrics,
-                    "Library quota",
+                    "Library capacity",
                     pool.optDouble("percent", 0.0),
                     "${pool.optDouble("used", 0.0)} GiB used of ${pool.optDouble("limit", 0.0)} GiB",
                     "hard-drive",
@@ -3006,30 +3012,6 @@ class NativeTools(private val ui: NativeUi) {
                         result.keys().asSequence().joinToString("\n") { "$it · ${result.optString(it)}" }
                     else "Storage check unavailable on this server."
                 }
-            }
-            val limit =
-                ui.labelledField("Pool limit (GiB)", operations).apply {
-                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
-                }
-            api.execute({ api.request("/admin/api/system-stats") }) { value, error ->
-                if (ui.content === owner && error == null && limit.text.isEmpty())
-                    limit.setText(
-                        (value as? JSONObject)
-                            ?.optJSONObject("pool")
-                            ?.opt("limit")
-                            ?.toString()
-                            .orEmpty()
-                    )
-            }
-            ui.button("Apply pool limit", operations, true) {
-                val value = limit.text.toString().toIntOrNull()
-                if (value == null || value < 1) limit.error = "Enter a positive storage limit"
-                else
-                    ui.request(
-                        "/admin/system/pool-limit",
-                        form = mapOf("limit_gb" to value.toString()),
-                        done = { system() },
-                    )
             }
             ui.button("Purge storage residue", operations) {
                 ui.confirm(

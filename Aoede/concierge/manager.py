@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import logging
 import os
 import shutil
@@ -231,21 +232,25 @@ def pool_volume():
     return POOL_ROOT if os.path.isdir(POOL_ROOT) else os.path.dirname(POOL_ROOT)
 
 
-def move_into_pool(source, destination, *, limit_gb=None):
-    # A full scan must see the file either before or after this increment, never both.
+def move_into_pool(source, destination):
+    # Recheck under the import lock. A rename already occupies its space on this volume.
     size = os.path.getsize(source)
     with _pool_refresh_lock:
-        if limit_gb is not None:
-            if _measure_pool_bytes() + size > limit_gb * 1024**3:
-                raise OSError("Track exceeds the remaining library quota.")
-            parent = os.path.dirname(destination)
-            copying = os.stat(source).st_dev != os.stat(parent).st_dev
-            storage_maintenance.require_free_space(
-                parent, storage_maintenance.MIN_FREE_BYTES + (size if copying else 0)
-            )
+        parent = os.path.dirname(destination)
+        disk = shutil.disk_usage(parent)
+        reserve = storage_maintenance.pool_reserve(disk.total)
+        if disk.free < reserve:
+            raise OSError("Low disk space. This import would use the system reserve.")
         if os.path.lexists(destination):
             raise FileExistsError("Library destination already exists")
-        shutil.move(source, destination)
+        try:
+            os.rename(source, destination)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            # Separate bind mounts can require a copy even when st_dev matches.
+            storage_maintenance.require_free_space(parent, reserve + size)
+            shutil.move(source, destination)
         with _pool_status_lock:
             if _pool_status_cache["timestamp"]:
                 _pool_status_cache["used_bytes"] += size
@@ -296,37 +301,22 @@ def refresh_pool_status_cache():
 
 
 def get_pool_status(db, force_refresh: bool = False, cached_only: bool = False):
-    """
-    Retorna (used_gb, limit_gb, percent) del Global Pool.
-    Cuenta solo los archivos de la biblioteca.
-    Lee el limit_gb de SystemSettings.
-    """
+    """Report used GiB, dynamic capacity and utilization without changing stored settings."""
     try:
         if cached_only:
             used_bytes = _measure_pool_bytes(cached_only=True)
         else:
-            # Queue admission and background refresh share one directory walk.
             with _pool_refresh_lock:
                 used_bytes = _measure_pool_bytes(force_refresh=force_refresh)
-        used_gb = used_bytes / (1024**3)
-
-        # 2. Obtener Límite Global
-        # Importación local para evitar ciclo
-        from database import SystemSettings
-
-        sys_settings = db.query(SystemSettings).first()
-        if not sys_settings:
-            sys_settings = SystemSettings(pool_limit_gb=100)
-            db.add(sys_settings)
-            db.commit()
-
-        limit_gb = sys_settings.pool_limit_gb
-
-        percent = (used_gb / limit_gb) * 100 if limit_gb > 0 else 0
-        return (used_bytes * 100 // 1024**3) / 100, limit_gb, round(min(percent, 100), 1)
+        disk = shutil.disk_usage(pool_volume())
+        available = max(0, disk.free - storage_maintenance.pool_reserve(disk.total))
+        used = used_bytes * 100 // 1024**3
+        remaining = available * 100 // 1024**3
+        capacity = used + remaining
+        return used / 100, capacity / 100, round(100 * used / capacity, 1) if capacity else 100.0
 
     except Exception as e:
-        logger.warning("Failed to compute pool quota status: %s", e)
+        logger.warning("Failed to compute library capacity: %s", e)
         if not cached_only:
-            raise OSError("Cannot verify library quota. Check storage and permissions.") from e
+            raise OSError("Cannot verify library capacity. Check storage and permissions.") from e
         return 0.0, 0, 0.0

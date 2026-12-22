@@ -534,6 +534,7 @@ def system_monitor(request: Request, db: Session = Depends(get_db)):
         "disk_total": round(disk.total / (1024**3), 2),
         "disk_used": round(disk.used / (1024**3), 2),
         "disk_free": round(disk.free / (1024**3), 2),
+        "reserve_gb": round(storage_maintenance.pool_reserve(disk.total) / 1024**3, 2),
         "disk_percent": round((disk.used / disk.total) * 100, 1),
     }
 
@@ -884,16 +885,12 @@ def inspect_installation(db: Session = Depends(get_db), admin: database.User = D
                 report[service] = "unavailable"
         used, limit, _ = manager.get_pool_status(db, force_refresh=True)
         disk = shutil.disk_usage(manager.pool_volume())
-        report["Library quota"] = f"{used} / {limit} GiB"
+        report["Music in library"] = f"{used:.2f} GiB"
+        report["Automatic library capacity"] = f"{limit:.2f} GiB"
         report["Library filesystem"] = f"{disk.free / 1024**3:.2f} GiB free of {disk.total / 1024**3:.2f} GiB"
-        available = max(
-            0,
-            min(
-                limit * 1024**3 - manager._measure_pool_bytes(cached_only=True),
-                disk.free - storage_maintenance.MIN_FREE_BYTES,
-            ),
-        )
-        report["Library headroom (1 GiB disk reserve)"] = f"{available / 1024**3:.2f} GiB"
+        reserve = storage_maintenance.pool_reserve(disk.total)
+        report["System reserve"] = f"{reserve / 1024**3:.2f} GiB"
+        report["Available for music"] = f"{limit - used:.2f} GiB"
         estimate = storage_maintenance.maintain_storage(dry_run=True)
         report["Eligible for cleanup (estimate)"] = f"{estimate['eligible_bytes'] / 1024**2:.2f} MiB"
         for label, path in (
@@ -912,10 +909,17 @@ def inspect_installation(db: Session = Depends(get_db), admin: database.User = D
         try:
             usage = manager.client.df()
             report["Docker image layers (host)"] = f"{usage['LayersSize'] / 1024**3:.2f} GiB"
-            cache = sum(entry["Size"] for entry in usage.get("BuildCache") or [] if not entry.get("Shared"))
+            entries = usage.get("BuildCache") or []
+            report["Docker build cache (including shared layers)"] = (
+                f"{sum(e['Size'] for e in entries) / 1024**3:.2f} GiB"
+            )
+            cache = sum(entry["Size"] for entry in entries if not entry.get("Shared"))
             report["Docker build cache (unshared)"] = f"{cache / 1024**3:.2f} GiB"
         except Exception:
             report["Docker storage"] = "unavailable"
+        report["Docker cleanup after a successful rebuild"] = (
+            f"Dangling images and unused build cache older than {update_service.BUILD_CACHE_RETENTION_DAYS} days"
+        )
         return JSONResponse(report, headers={"Cache-Control": "private, no-store"})
     except OSError as exc:
         raise HTTPException(503, "Storage inspection incomplete. Check volume permissions.") from exc
@@ -941,7 +945,12 @@ def api_system_stats(
                 "total_gb": round(ram.total / (1024**3), 2),
             },
             "pool": {"used": pool_used, "limit": pool_limit, "percent": pool_pct},
-            "disk": {"free_gb": round(disk.free / 1024**3, 2), "low": disk.free < storage_maintenance.MIN_FREE_BYTES},
+            "disk": {
+                "free_gb": round(disk.free / 1024**3, 2),
+                "reserve_gb": round(storage_maintenance.pool_reserve(disk.total) / 1024**3, 2),
+                "available_gb": round(pool_limit - pool_used, 2),
+                "low": pool_used >= pool_limit,
+            },
         },
         background=BackgroundTask(manager.refresh_pool_status_cache),
         headers={"Cache-Control": "private, no-store"},
@@ -1023,23 +1032,9 @@ def purge_storage(background_tasks: BackgroundTasks, admin: database.User = Depe
 
 
 @router.post("/system/pool-limit")
-async def update_pool_limit(
-    limit_gb: int = Form(..., ge=1), db: Session = Depends(get_db), admin: database.User = Depends(get_current_admin)
-):
-    """Actualiza el límite total del Pool"""
-    try:
-        from database import SystemSettings
-
-        settings = db.query(SystemSettings).first()
-        if not settings:
-            settings = SystemSettings(pool_limit_gb=limit_gb)
-            db.add(settings)
-        else:
-            settings.pool_limit_gb = limit_gb
-        db.commit()
-        return RedirectResponse(f"/admin/system?msg=Pool limit updated to {limit_gb} GiB", status_code=303)
-    except Exception as e:
-        return RedirectResponse(f"/admin/system?error=Failed to update pool limit: {str(e)}", status_code=303)
+async def update_pool_limit(admin: database.User = Depends(get_current_admin)):
+    # Older Android clients may still submit the retired form.
+    raise HTTPException(status_code=409, detail="Library capacity is now managed automatically.")
 
 
 @router.post("/system/backups/create")

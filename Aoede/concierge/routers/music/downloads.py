@@ -279,7 +279,7 @@ async def _quota_error(db):
         return JSONResponse({"error": str(exc)}, status_code=503)
     if used >= limit:
         return JSONResponse(
-            {"error": f"Global pool limit reached ({limit} GiB). Please delete some tracks."}, status_code=403
+            {"error": "Low disk space. Free space on the library volume to resume downloads."}, status_code=403
         )
 
 

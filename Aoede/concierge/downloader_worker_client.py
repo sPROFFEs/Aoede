@@ -227,7 +227,8 @@ def _copy_outputs(job_id: str, files: list[str], destination: str) -> int:
                 target = destination_root / f"{target.stem}_{uuid.uuid4().hex[:8]}{target.suffix}"
             staged = staging_root / target.name
             storage_maintenance.require_free_space(
-                destination_root, storage_maintenance.MIN_FREE_BYTES + source.stat().st_size
+                destination_root,
+                storage_maintenance.pool_reserve(shutil.disk_usage(destination_root).total) + source.stat().st_size,
             )
             shutil.copy2(source, staged)
             planned.append((source, staged, target))

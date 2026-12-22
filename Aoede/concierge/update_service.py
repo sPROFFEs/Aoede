@@ -34,6 +34,7 @@ try:
 except ValueError:
     COMPOSE_UPDATE_TIMEOUT_SECONDS = 2400
 DOCKER_PRUNE_TIMEOUT_SECONDS = 120
+BUILD_CACHE_RETENTION_DAYS = 7
 HEALTH_CHECK_TIMEOUT_SECONDS = 180
 UPDATER_RUNTIME_GENERATION = 2
 UPDATER_HANDOFF_DELAY_SECONDS = max(60, int(os.getenv("UPDATER_HANDOFF_DELAY_SECONDS", "600")))
@@ -911,7 +912,7 @@ def _run_compose_update(
         )
     try:
         builder_prune = subprocess.run(
-            ["docker", "builder", "prune", "-f", "--filter", "until=168h"],
+            ["docker", "builder", "prune", "-f", "--filter", f"until={BUILD_CACHE_RETENTION_DAYS * 24}h"],
             capture_output=True,
             text=True,
             check=False,
@@ -925,8 +926,14 @@ def _run_compose_update(
             stdout=stdout_text,
             stderr=f"Command timed out after {DOCKER_PRUNE_TIMEOUT_SECONDS}s",
         )
-    _log_command_result(job_id, "Docker image prune", image_prune)
-    _log_command_result(job_id, "Docker builder prune", builder_prune)
+    for label, result in (("Docker image prune", image_prune), ("Docker builder prune", builder_prune)):
+        _log_command_result(job_id, label, result)
+        if result.returncode == 0:
+            amount = re.search(
+                r"(?im)^Total(?: reclaimed space)?:[ \t]*([\d.]+[ \t]*[KMGTPE]?i?B)\s*$", result.stdout or ""
+            )
+            if amount:
+                update_admin_job_progress(job_id, message=f"{label} reclaimed {amount[1]}")
     return rebuild_required, health_result, normalized_changed_files, rebuild_targets
 
 

@@ -1001,15 +1001,20 @@ def test_album_import_counts_each_new_file_without_rescanning_the_library(tmp_pa
     monkeypatch.setattr(manager, "get_dir_size", lambda path: scans.append(path) or measure(path))
     assert manager._measure_pool_bytes() == 0
     started = cache["timestamp"]
+    disk = MagicMock(total=80 * 1024**3, free=8 * 1024**3)
+    monkeypatch.setattr(manager.shutil, "disk_usage", lambda _: disk)
     for index in range(1, 21):
         source = tmp_path / "temp"
         source.write_bytes(b"abcd")
         manager.move_into_pool(source, pool / str(index))
         assert manager._measure_pool_bytes() == index * 4
     source.write_bytes(b"more")
-    cache["used_bytes"] = 1024**3 - 3
-    with pytest.raises(OSError, match="quota"):
-        manager.move_into_pool(source, pool / "overflow", limit_gb=1)
+    disk.free -= 1
+    assert manager.get_pool_status(None, cached_only=True) == (0, 0, 100)
+    with pytest.raises(OSError, match="Low disk space"):
+        manager.move_into_pool(source, pool / "overflow")
+    disk.free += 3 * 1024**3
+    assert manager.get_pool_status(None, cached_only=True) == (0, 2.99, 0)
     assert source.exists()
     assert len(scans) == 1 and started == cache["timestamp"]
     manager.invalidate_pool_status_cache()

@@ -1,6 +1,8 @@
+import errno
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import storage_maintenance
 
@@ -163,16 +165,25 @@ def test_parallel_imports_cannot_overrun_library_quota(tmp_path, monkeypatch):
         existing.truncate(1024**3 - 10)
     monkeypatch.setattr(manager, "POOL_ROOT", str(pool))
     monkeypatch.setattr(manager, "_pool_status_cache", dict(measure_root=None, used_bytes=0, timestamp=0.0))
-    monkeypatch.setattr(storage_maintenance, "require_free_space", lambda *_: None)
+
+    def cross_device(*args):
+        raise OSError(errno.EXDEV, "Separate mount")
+
+    monkeypatch.setattr(manager.os, "rename", cross_device)
+    monkeypatch.setattr(
+        manager.shutil,
+        "disk_usage",
+        lambda _: SimpleNamespace(total=10 * 1024**3, free=1024**3 + 10 - 10 * len(list(pool.glob("[12]")))),
+    )
 
     def upload(index):
         source = tmp_path / str(index)
         source.write_bytes(b"0123456789")
         try:
-            manager.move_into_pool(source, pool / source.name, limit_gb=1)
+            manager.move_into_pool(source, pool / source.name)
             return True
         except OSError as exc:
-            assert "quota" in str(exc) and source.exists()
+            assert "Low disk space" in str(exc) and source.exists()
             return False
 
     with ThreadPoolExecutor(2) as executor:
@@ -182,7 +193,6 @@ def test_parallel_imports_cannot_overrun_library_quota(tmp_path, monkeypatch):
 
 def test_volume_and_quota_headroom_are_independent(tmp_path, monkeypatch):
     import json
-    from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
     with patch("docker.from_env"):
@@ -191,15 +201,24 @@ def test_volume_and_quota_headroom_are_independent(tmp_path, monkeypatch):
     (tmp_path / "users").mkdir()
     monkeypatch.setattr(admin.manager, "DATA_ROOT", str(tmp_path / "users"))
     monkeypatch.setattr(admin.manager, "POOL_ROOT", str(tmp_path / "pool"))
-    monkeypatch.setattr(admin.manager, "get_pool_status", lambda *a, **k: (39, 100, 39))
     monkeypatch.setattr(admin.manager, "_measure_pool_bytes", lambda **k: 39 * 1024**3)
     monkeypatch.setattr(admin.manager, "get_dir_size", lambda *_: 0)
-    monkeypatch.setattr(admin.manager, "client", MagicMock())
+    client = MagicMock()
+    client.df.return_value = {"LayersSize": 0, "BuildCache": [{"Size": 1024**3}, {"Size": 1024**3, "Shared": True}]}
+    monkeypatch.setattr(admin.manager, "client", client)
     monkeypatch.setattr(admin.shutil, "disk_usage", lambda _: SimpleNamespace(total=79 * 1024**3, free=16 * 1024**3))
     monkeypatch.setattr(admin.httpx, "get", MagicMock(side_effect=admin.httpx.ConnectError("unavailable")))
     preview = MagicMock(return_value={"eligible_bytes": 4 * 1024**2})
     monkeypatch.setattr(storage_maintenance, "maintain_storage", preview)
     report = json.loads(admin.inspect_installation(db=None, admin=None).body)
     preview.assert_called_once_with(dry_run=True)
-    assert report["Library headroom (1 GiB disk reserve)"] == "15.00 GiB"
+    assert report["Available for music"] == "8.10 GiB"
+    assert report["System reserve"] == "7.90 GiB"
+    assert report["Music in library"] == "39.00 GiB"
+    assert report["Automatic library capacity"] == "47.10 GiB"
+    assert report["Docker build cache (including shared layers)"] == "2.00 GiB"
+    assert report["Docker build cache (unshared)"] == "1.00 GiB"
+    assert "7 days" in report["Docker cleanup after a successful rebuild"]
+    assert storage_maintenance.pool_reserve(5 * 1024**3) == 1024**3
+    assert storage_maintenance.pool_reserve(500 * 1024**3) == 16 * 1024**3
     assert report["Eligible for cleanup (estimate)"] == "4.00 MiB"

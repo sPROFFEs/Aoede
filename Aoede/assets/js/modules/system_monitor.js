@@ -121,6 +121,9 @@ export function initSystemMonitor(root = document) {
         freeSpace.textContent = `${data.disk.free_gb} GiB free on library volume${data.disk.low ? ' · Low space' : ''}`;
         freeSpace.style.color = data.disk.low ? 'var(--monitor-red)' : '';
       }
+      const room = byId('pool-room');
+      if (room && data.disk?.reserve_gb != null)
+        room.textContent = `${data.disk.available_gb.toFixed(2)} GiB available for music · ${data.disk.reserve_gb} GiB reserved`;
       if (poolValue) poolValue.textContent = data.pool.percent;
       if (poolSub) poolSub.textContent = `${data.pool.used} GiB used of ${data.pool.limit} GiB`;
       if (poolBar) {

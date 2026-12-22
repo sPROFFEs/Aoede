@@ -163,6 +163,9 @@
                 </div>
                 <div class="quota-stats">
                     {{ pool.used }} GiB / {{ pool.limit }} GiB
+                    {% if pool.limit is number and pool.used is number %}
+                    <div>{{ "%.2f"|format(pool.limit - pool.used) }} GiB {{ _('portal.storage_available') }}</div>
+                    {% endif %}
                 </div>
             </div>
         </aside>

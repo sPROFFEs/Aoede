@@ -13,6 +13,11 @@ from pathlib import Path
 MIN_FREE_BYTES = 1024**3
 
 
+def pool_reserve(total):
+    """Keep 10% for updates and other writes, bounded on small and large volumes."""
+    return max(MIN_FREE_BYTES, min(total // 10, 16 * 1024**3))
+
+
 def require_free_space(path, reserve=MIN_FREE_BYTES):
     free = shutil.disk_usage(path).free
     if free < reserve:

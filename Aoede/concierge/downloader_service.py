@@ -221,11 +221,10 @@ class DownloadManager:
         file_hash: str,
         identity: dict | None,
         source_provider: str,
-        limit_gb: int,
     ):
         moved = False
         try:
-            manager.move_into_pool(source_path, final_path, limit_gb=limit_gb)
+            manager.move_into_pool(source_path, final_path)
             moved = True
             # Pull duration from the file itself — the importer does the
             # same. Without this, every download produced a Track row
@@ -448,7 +447,7 @@ class DownloadManager:
                 storage_maintenance.require_free_space(settings.DOWNLOADER_STAGING_ROOT)
             used_gb, limit_gb, _ = manager.get_pool_status(self.db)
             if used_gb >= limit_gb:
-                raise OSError(f"Global storage limit reached ({limit_gb}GB). Please free some space.")
+                raise OSError("Low disk space. Free space on the library volume before retrying.")
         except OSError as exc:
             job.status = "failed"
             job.current_file = "Download failed"
@@ -577,7 +576,7 @@ class DownloadManager:
                             # Restore file from temp
                             pool_dir = os.path.dirname(final_path)
                             os.makedirs(pool_dir, exist_ok=True)
-                            manager.move_into_pool(filepath, final_path, limit_gb=limit_gb)
+                            manager.move_into_pool(filepath, final_path)
                     else:
                         # C. Move to Pool
                         safe_artist = (
@@ -604,7 +603,6 @@ class DownloadManager:
                         track = self._move_into_pool_and_create_track(
                             filepath,
                             final_path,
-                            limit_gb=limit_gb,
                             title=title,
                             artist=artist,
                             album=album,

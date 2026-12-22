@@ -108,7 +108,7 @@ The info button beside each username checks current brute-force restrictions and
 
 ### Storage and installation checks
 
-Use **Diagnostics → Check files and measure storage** to compare running services with the installed checkout and estimate cleanup space. The library quota covers files under `pool/` only. User databases, cover caches, temporary downloads and backups may share the same disk. Downloads also check available space and reserve 1 GiB. Separate mounts can have different amounts of free space.
+Use **Diagnostics → Check files and measure storage** to compare running services with the installed checkout and estimate cleanup space. Library capacity is automatic. Aoede adds the space available for music to the existing library size, keeping 10% of the library filesystem free (minimum 1 GiB, maximum 16 GiB). Backups, caches and other data on this volume reduce the space available for downloads. Existing manual limits are ignored after upgrading. Aoede checks again before importing files and never deletes music to meet the reserve. This is a download safeguard, not a filesystem reservation. Temporary files and other applications can still use the margin. Separate mounts can have different amounts of free space.
 
 Aoede checks for leftovers a minute after startup and then every six hours. **Overview → Operations** runs the same cleanup manually. It skips active jobs, removes abandoned download files after 24 hours and trims generated cover images toward 512 MiB, keeping recent files. Metadata cache maintenance reuses free SQLite pages and defers compaction on low disk. Music, user databases and backups are outside the cleanup targets.
 
