@@ -118,20 +118,24 @@ If the backend or downloader is stale, use **Updates → Repair installation** a
 
 ### Expanding a VM disk
 
-In **Diagnostics → Check files and measure storage**, compare the library partition with its parent disk. Aoede reports available space after the last partition when Linux exposes that geometry. After the partition and filesystem are grown, the library capacity adjusts automatically.
+In **System Monitor → Diagnostics**, compare the library partition with its parent disk. After assigning more capacity to the virtual disk in your hypervisor, use **Expand library volume** to grow the guest partition and filesystem. Aoede adjusts library capacity automatically after the operation. **Jobs** shows the result.
 
-For a Linux VM with systemd, a writable ext4 library volume on the last partition of a GPT disk and a verified backup, the optional guest timer can grow the enrolled filesystem. Run the following **inside the VM**, from the repository root. Debian and Ubuntu need `cloud-guest-utils`, `e2fsprogs` and Python 3.
+The web action requires one-time enrollment on a Linux VM with systemd. Enroll a writable ext4 library volume on the last partition of a GPT disk and verify a current backup. Debian and Ubuntu need `cloud-guest-utils`, `e2fsprogs` and Python 3. Run this from the repository root in the VM.
 
 ```bash
 library_uuid=$(findmnt -rn -o UUID --target /opt/saas-data/pool)
 : "${library_uuid:?Library filesystem UUID could not be determined}"
 sudo install -D -m 0644 Aoede/concierge/volume_growth.py /usr/local/libexec/aoede-volume-growth.py
-sudo install -m 0644 Aoede/deployment-templates/aoede-volume-growth@.{service,timer} /etc/systemd/system/
+sudo install -d -m 0755 /etc/aoede
+printf 'AOEDE_VOLUME_UUID=%s\n' "$library_uuid" | sudo tee /etc/aoede/volume-growth.conf >/dev/null
+sudo chown root:root /etc/aoede/volume-growth.conf
+sudo chmod 0600 /etc/aoede/volume-growth.conf
+sudo install -m 0644 Aoede/deployment-templates/aoede-volume-request.socket 'Aoede/deployment-templates/aoede-volume-request@.service' /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now "aoede-volume-growth@$library_uuid.timer"
+sudo systemctl enable --now aoede-volume-request.socket
 ```
 
-The service checks the volume at boot and every five minutes. It verifies the mounted filesystem UUID before resizing. For a different library path, set `--volume` in the host service command and enroll the UUID of that mount. LVM and encrypted volumes require their own guest-side expansion procedure. Check results with `journalctl -u "aoede-volume-growth@$library_uuid.service"`.
+The Compose deployment mounts `/run/aoede-volume-growth` read-only into Concierge. The socket accepts connections from the downloader group (GID 2000). Its service reads the enrolled UUID from the root-owned VM configuration and checks that this UUID matches the mounted filesystem before growing it. For custom library paths, set `AOEDE_VOLUME_PATH` in the same file and enroll that path's UUID. LVM and encrypted volumes require their own expansion procedure. See the guest-side results with `journalctl -u 'aoede-volume-request@*'`. The optional `aoede-volume-growth@.timer` can still be used for scheduled growth.
 
 ### Wrapped generation and stories
 

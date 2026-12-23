@@ -6,6 +6,7 @@
      data-initial-status="{{ job.status }}"
      data-initial-phase="{{ job.details.phase or 'queued' }}"
      data-initial-progress="{{ job.details.progress or 0 }}"
+     {% if job.job_type == "volume_growth" %}data-job-success-url="/admin/system?msg=Library%20volume%20check%20completed"{% endif %}
      data-updater-monitor-url="{{ updater_monitor_url or '' }}"
      data-updater-job-endpoint="{{ updater_job_endpoint or '' }}">
     <section class="update-header">

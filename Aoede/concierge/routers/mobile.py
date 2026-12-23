@@ -149,6 +149,7 @@ def users(admin: database.User = Depends(current_admin), db: Session = Depends(g
 @router.get("/admin/system")
 def system(admin: database.User = Depends(current_admin), db: Session = Depends(get_db)):
     import operations_service
+    import volume_growth
     import wrapped_service
 
     def public_fields(value, keys):
@@ -190,6 +191,7 @@ def system(admin: database.User = Depends(current_admin), db: Session = Depends(
                 "updates": updates,
                 "wrapped": wrapped_service.get_wrapped_settings(db),
                 "jobs": jobs,
+                "volume_growth_available": volume_growth.GROWTH_SOCKET.is_socket(),
             }
         ),
         headers=PRIVATE,

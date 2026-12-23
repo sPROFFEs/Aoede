@@ -278,3 +278,32 @@ def test_build_cache_cleaner_respects_admin_lock_and_reports_reclaimed_space(mon
     release.assert_called_with(db_session, 2)
     assert progress.call_args.kwargs["status"] == "completed"
     assert progress.call_args.kwargs["extra"]["bytes_freed"] == 2 * 1024**2
+
+
+def test_library_expansion_queues_only_when_guest_socket_is_enabled(monkeypatch):
+    from unittest.mock import Mock, patch
+
+    import pytest
+    from fastapi import BackgroundTasks, HTTPException
+
+    with patch("docker.from_env"):
+        from routers import admin
+
+    guest_socket = Mock()
+    guest_socket.is_socket.side_effect = [False, True]
+    monkeypatch.setattr(admin.volume_growth, "GROWTH_SOCKET", guest_socket)
+    create_job = Mock(return_value=17)
+    monkeypatch.setattr(admin.operations_service, "create_admin_job", create_job)
+    tasks = BackgroundTasks()
+    user = SimpleNamespace(username="admin")
+
+    with pytest.raises(HTTPException) as unavailable:
+        admin.grow_library(tasks, user)
+    assert unavailable.value.status_code == 503
+    create_job.assert_not_called()
+
+    response = admin.grow_library(tasks, user)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/admin/system/updates/jobs/17"
+    assert tasks.tasks[0].func == admin._run_volume_growth_job
+    assert tasks.tasks[0].args == (17,)

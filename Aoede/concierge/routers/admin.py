@@ -569,6 +569,7 @@ def system_monitor(request: Request, db: Session = Depends(get_db)):
             "updates": update_state,
             "timezone_options": timezone_options,
             "library_partition": volume_growth.describe_partition(pool_path),
+            "volume_growth_available": volume_growth.GROWTH_SOCKET.is_socket(),
             "metrics": runtime_metrics.snapshot(),
             "peers": [
                 dict(
@@ -1096,6 +1097,62 @@ def clean_build_cache(background_tasks: BackgroundTasks, admin: database.User = 
     )
     background_tasks.add_task(_run_build_cache_cleanup, job_id)
     return RedirectResponse(f"/admin/system?msg=Docker build cache cleanup queued as job {job_id}", status_code=303)
+
+
+def _run_volume_growth_job(job_id: int):
+    with database.SessionLocal() as db:
+        try:
+            if not operations_service.acquire_lock(db, job_id):
+                raise RuntimeError("Another admin operation is already running. Retry after it completes.")
+            operations_service.update_admin_job_progress(
+                job_id, status="running", message="Expanding the enrolled library volume", phase="expand", progress=25
+            )
+            previous = shutil.disk_usage(manager.pool_volume()).total
+            try:
+                volume_growth.request_growth()
+            except TimeoutError as exc:
+                raise RuntimeError("The guest did not respond in time. Check its journal before retrying.") from exc
+            except OSError as exc:
+                raise RuntimeError(
+                    "The guest expansion service is unavailable. Check its socket and permissions."
+                ) from exc
+            current = shutil.disk_usage(manager.pool_volume()).total
+            gained = max(0, current - previous)
+            operations_service.update_admin_job_progress(
+                job_id,
+                status="completed",
+                phase="completed",
+                message=(
+                    f"Library filesystem grew by {gained / 1024**3:.2f} GiB"
+                    if gained
+                    else "Library filesystem checked. No additional space was applied."
+                ),
+                progress=100,
+                extra={"bytes_added": gained},
+                finished=True,
+            )
+        except Exception as exc:
+            operations_service.update_admin_job_progress(
+                job_id,
+                status="failed",
+                message=f"Library expansion failed: {exc}",
+                phase="failed",
+                progress=100,
+                finished=True,
+            )
+        finally:
+            operations_service.release_lock(db, job_id)
+
+
+@router.post("/system/grow-library")
+def grow_library(background_tasks: BackgroundTasks, admin: database.User = Depends(get_current_admin)):
+    if not volume_growth.GROWTH_SOCKET.is_socket():
+        raise HTTPException(503, "Enable the Aoede volume expansion service on the VM first.")
+    job_id = operations_service.create_admin_job(
+        "volume_growth", admin.username, "Library expansion queued", {"phase": "queued", "progress": 0}
+    )
+    background_tasks.add_task(_run_volume_growth_job, job_id)
+    return RedirectResponse(f"/admin/system/updates/jobs/{job_id}", status_code=303)
 
 
 @router.post("/system/pool-limit")

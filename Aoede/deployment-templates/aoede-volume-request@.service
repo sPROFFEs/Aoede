@@ -1,0 +1,14 @@
+[Unit]
+Description=Expand the enrolled Aoede library filesystem
+After=local-fs.target
+
+[Service]
+Type=oneshot
+Environment=AOEDE_VOLUME_PATH=/opt/saas-data/pool
+EnvironmentFile=/etc/aoede/volume-growth.conf
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/aoede-volume-growth.py --socket --volume ${AOEDE_VOLUME_PATH} ${AOEDE_VOLUME_UUID}
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=infinity
+UMask=0077

@@ -95,6 +95,15 @@
         <p><strong>{{ label }}</strong> · {{ value }}</p>
         {% endfor %}
         <p>Directory sizes are estimates. Host Docker storage may share the library volume. Do not add these figures together.</p>
+        {% if volume_growth_available %}
+        <form action="/admin/system/grow-library" method="post" class="monitor-form"
+            data-title="Expand library volume"
+            data-confirm="Use the space already assigned to this VM to expand the enrolled partition and filesystem? Make sure you have a current backup.">
+            <button type="submit" class="monitor-warning"><i data-lucide="hard-drive"></i><span>Expand library volume</span></button>
+        </form>
+        {% elif library_partition and library_partition.get("Space after library partition") %}
+        <p>Enable the Aoede volume expansion service in the VM once to expand this volume from System Monitor.</p>
+        {% endif %}
         <button type="button" class="monitor-secondary" id="inspect-installation">Check files and measure storage</button>
         <div id="installation-results" role="status"></div>
     </section>

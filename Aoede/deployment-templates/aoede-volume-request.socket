@@ -1,0 +1,13 @@
+[Unit]
+Description=Receive Aoede library expansion requests
+
+[Socket]
+ListenStream=/run/aoede-volume-growth/control.sock
+SocketMode=0660
+SocketGroup=2000
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

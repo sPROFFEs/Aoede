@@ -1,5 +1,8 @@
 import os
+import socket
 import stat
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -49,18 +52,41 @@ def test_grows_enrolled_filesystem_and_recovers_after_partition_growth(monkeypat
     previous = volume_growth.Partition(node, 3, old_size, new_size, new_size - old_size)
     expanded = volume_growth.Partition(node, 3, new_size, new_size, 0)
     monkeypatch.setattr(
-        volume_growth, "partition_for", Mock(side_effect=[expanded] if partition_grew else [previous, expanded])
+        volume_growth, "partition_for_device", Mock(side_effect=[expanded] if partition_grew else [previous, expanded])
     )
+    monkeypatch.setattr(volume_growth.Path, "resolve", lambda self, strict=False: self)
     monkeypatch.setattr(volume_growth.Path, "stat", lambda self: SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=8))
     monkeypatch.setattr(volume_growth.os, "stat", lambda path: SimpleNamespace(st_dev=8))
     monkeypatch.setattr(volume_growth.shutil, "which", lambda _: "/usr/sbin/resize2fs")
     monkeypatch.setattr(
         volume_growth,
         "command_output",
-        Mock(side_effect=["ext4 rw,relatime", "disk gpt", f"Block count: {old_size // 4096}\nBlock size: 4096"]),
+        Mock(side_effect=["ext4 rw,relatime 0:8", "disk gpt", f"Block count: {old_size // 4096}\nBlock size: 4096"]),
     )
     run = Mock()
     monkeypatch.setattr(volume_growth.subprocess, "run", run)
     volume_growth.grow_ext4("/opt/saas-data", uuid)
-    commands = [] if partition_grew else [call(["growpart", disk, "3"], check=True)]
-    assert run.call_args_list == [*commands, call(["resize2fs", device], check=True)]
+    commands = [] if partition_grew else [call(["growpart", disk, "3"], check=True, stdout=sys.stderr)]
+    assert run.call_args_list == [*commands, call(["resize2fs", device], check=True, stdout=sys.stderr)]
+
+
+@pytest.mark.parametrize("reply", [b"0", b"1"])
+def test_guest_socket_requires_success_reply(tmp_path, monkeypatch, reply):
+    address = tmp_path / "growth.sock"
+    monkeypatch.setattr(volume_growth, "GROWTH_SOCKET", address)
+
+    def serve(listener):
+        conn, _ = listener.accept()
+        with conn:
+            conn.sendall(reply)
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(1) as executor:
+        listener.bind(str(address))
+        listener.listen()
+        operation = executor.submit(serve, listener)
+        if reply == b"1":
+            volume_growth.request_growth()
+        else:
+            with pytest.raises(RuntimeError, match="could not expand"):
+                volume_growth.request_growth()
+        operation.result()

@@ -3029,6 +3029,16 @@ class NativeTools(private val ui: NativeUi) {
                     ui.request("/admin/system/clean-build-cache", done = { system() })
                 }
             }
+            if (data.optBoolean("volume_growth_available")) {
+                ui.button("Expand library volume", operations) {
+                    ui.confirm(
+                        "Expand library volume",
+                        "Use the space already assigned to this VM to expand the enrolled partition and filesystem? Make sure you have a current backup.",
+                    ) {
+                        startAdminJob("/admin/system/grow-library", "Expanding library volume")
+                    }
+                }
+            }
             val stats = group()
             userStatistics(stats, owner)
             val updates = group()

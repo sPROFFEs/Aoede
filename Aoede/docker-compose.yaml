@@ -81,6 +81,7 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock # Para controlar Docker
+      - /run/aoede-volume-growth:/run/aoede-volume-growth:ro
       - ${HOST_DATA_ROOT:-/opt/saas-data}:/saas-data # Donde se guardan las DBs y configs de usuarios
       - ..:/workspace
       - ${HOST_DATA_ROOT:-/opt/saas-data}/config/aoede.env:/run/aoede/.env
