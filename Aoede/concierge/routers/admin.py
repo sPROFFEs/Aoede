@@ -526,8 +526,8 @@ async def reset_user_password(
 def system_monitor(request: Request, db: Session = Depends(get_db)):
     admin = get_current_admin(request, db)
 
-    # Disk Statistics on data path
-    disk = shutil.disk_usage(manager.pool_volume())
+    pool_path = manager.pool_volume()
+    disk = shutil.disk_usage(pool_path)
 
     stats = {
         "cpu_usage": psutil.cpu_percent(interval=None),
@@ -568,6 +568,7 @@ def system_monitor(request: Request, db: Session = Depends(get_db)):
             "backups": backup_state,
             "updates": update_state,
             "timezone_options": timezone_options,
+            "library_partition": volume_growth.describe_partition(pool_path),
             "metrics": runtime_metrics.snapshot(),
             "peers": [
                 dict(
@@ -884,17 +885,38 @@ def inspect_installation(db: Session = Depends(get_db), admin: database.User = D
                 )
             except (httpx.HTTPError, ValueError, RuntimeError):
                 report[service] = "unavailable"
-        used, limit, _ = manager.get_pool_status(db, force_refresh=True)
-        disk = shutil.disk_usage(manager.pool_volume())
-        report["Music in library"] = f"{used:.2f} GiB"
-        report["Automatic library capacity"] = f"{limit:.2f} GiB"
-        report["Library filesystem"] = f"{disk.free / 1024**3:.2f} GiB free of {disk.total / 1024**3:.2f} GiB"
-        report.update(volume_growth.describe_partition(manager.pool_volume()))
-        reserve = storage_maintenance.pool_reserve(disk.total)
-        report["System reserve"] = f"{reserve / 1024**3:.2f} GiB"
-        report["Available for music"] = f"{limit - used:.2f} GiB"
-        estimate = storage_maintenance.maintain_storage(dry_run=True)
-        report["Eligible for cleanup (estimate)"] = f"{estimate['eligible_bytes'] / 1024**2:.2f} MiB"
+        pool_path = manager.pool_volume()
+        try:
+            disk = shutil.disk_usage(pool_path)
+            report["Library filesystem"] = f"{disk.free / 1024**3:.2f} GiB free of {disk.total / 1024**3:.2f} GiB"
+            report["System reserve"] = f"{storage_maintenance.pool_reserve(disk.total) / 1024**3:.2f} GiB"
+        except OSError:
+            report["Library filesystem"] = "Could not read filesystem usage"
+        report.update(volume_growth.describe_partition(pool_path))
+
+        try:
+            used, limit, _ = manager.get_pool_status(db)
+            report["Music in library"] = f"{used:.2f} GiB"
+            report["Automatic library capacity"] = f"{limit:.2f} GiB"
+            report["Available for music"] = f"{limit - used:.2f} GiB"
+        except OSError:
+            report["Music in library"] = "Could not measure the library"
+
+        try:
+            estimate = storage_maintenance.maintain_storage(dry_run=True)
+            report["Eligible for cleanup (estimate)"] = f"{estimate['eligible_bytes'] / 1024**2:.2f} MiB"
+        except OSError:
+            report["Eligible for cleanup (estimate)"] = "Could not scan cleanup directories"
+
+        def report_size(label, path):
+            try:
+                size = f"{manager.get_dir_size(path) / 1024**3:.2f} GiB"
+                if os.path.isdir(path) and os.stat(path).st_dev != os.stat(pool_path).st_dev:
+                    size += f" · separate volume with {shutil.disk_usage(path).free / 1024**3:.2f} GiB free"
+                report[label] = size
+            except OSError:
+                report[label] = "Could not read this directory"
+
         for label, path in (
             ("Extracted cover cache", "/saas-data/cover_cache"),
             ("Import workspace", "/saas-data/download-work"),
@@ -902,12 +924,14 @@ def inspect_installation(db: Session = Depends(get_db), admin: database.User = D
             ("Backups", settings.BACKUP_ROOT),
             ("Staging", settings.DOWNLOADER_STAGING_ROOT),
         ):
-            report[label] = f"{manager.get_dir_size(path) / 1024**3:.2f} GiB"
-            if os.path.isdir(path) and os.stat(path).st_dev != os.stat(manager.pool_volume()).st_dev:
-                report[label] += f" · separate volume with {shutil.disk_usage(path).free / 1024**3:.2f} GiB free"
-        for item in sorted(os.scandir(manager.DATA_ROOT), key=lambda entry: entry.name):
-            if item.is_dir(follow_symlinks=False):
-                report[f"User data · {item.name}"] = f"{manager.get_dir_size(item.path) / 1024**3:.2f} GiB"
+            report_size(label, path)
+        try:
+            with os.scandir(manager.DATA_ROOT) as entries:
+                for item in sorted(entries, key=lambda entry: entry.name):
+                    if item.is_dir(follow_symlinks=False):
+                        report_size(f"User data · {item.name}", item.path)
+        except OSError:
+            report["User data"] = "Could not list user directories"
         try:
             usage = manager.client.df()
             report["Docker image layers (host)"] = f"{usage['LayersSize'] / 1024**3:.2f} GiB"
@@ -923,8 +947,6 @@ def inspect_installation(db: Session = Depends(get_db), admin: database.User = D
             f"Dangling images and unused build cache older than {update_service.BUILD_CACHE_RETENTION_DAYS} days"
         )
         return JSONResponse(report, headers={"Cache-Control": "private, no-store"})
-    except OSError as exc:
-        raise HTTPException(503, "Storage inspection incomplete. Check volume permissions.") from exc
     finally:
         _inspection_lock.release()
 

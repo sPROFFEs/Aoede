@@ -224,6 +224,32 @@ def test_volume_and_quota_headroom_are_independent(tmp_path, monkeypatch):
     assert report["Eligible for cleanup (estimate)"] == "4.00 MiB"
 
 
+def test_installation_report_keeps_partition_details_when_storage_checks_fail(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import Mock, patch
+
+    with patch("docker.from_env"):
+        from routers import admin
+
+    partition = {"Library partition": "79.87 GiB on a 100.00 GiB disk", "Space after library partition": "20 GiB"}
+    monkeypatch.setattr(admin.volume_growth, "describe_partition", Mock(return_value=partition))
+    monkeypatch.setattr(admin.manager, "DATA_ROOT", tmp_path / "nonexistent-users")
+    monkeypatch.setattr(admin.manager, "pool_volume", lambda: tmp_path)
+    monkeypatch.setattr(admin.manager, "get_dir_size", Mock(side_effect=PermissionError))
+    monkeypatch.setattr(admin.manager, "get_pool_status", Mock(side_effect=PermissionError))
+    monkeypatch.setattr(storage_maintenance, "maintain_storage", Mock(side_effect=PermissionError))
+    monkeypatch.setattr(admin.httpx, "get", Mock(side_effect=admin.httpx.ConnectError("unavailable")))
+    monkeypatch.setattr(admin.manager, "client", Mock(df=Mock(side_effect=OSError)))
+
+    response = admin.inspect_installation(db=None, admin=None)
+    assert response.status_code == 200
+    report = json.loads(response.body)
+    assert partition.items() <= report.items()
+    assert report["Music in library"] == "Could not measure the library"
+    assert report["Backups"] == "Could not read this directory"
+    assert report["Docker storage"] == "unavailable"
+
+
 def test_build_cache_cleaner_respects_admin_lock_and_reports_reclaimed_space(monkeypatch, db_session):
     from unittest.mock import MagicMock, patch
 
