@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the enrolled Aoede volume for disk expansion (%i)
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

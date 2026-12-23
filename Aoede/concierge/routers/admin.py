@@ -31,6 +31,7 @@ import security
 import storage_maintenance
 import track_identity
 import update_service
+import volume_growth
 import wrapped_service
 from aoede_config import settings
 from duplicate_service import MAX_CANDIDATES, find_similar_tracks
@@ -888,6 +889,7 @@ def inspect_installation(db: Session = Depends(get_db), admin: database.User = D
         report["Music in library"] = f"{used:.2f} GiB"
         report["Automatic library capacity"] = f"{limit:.2f} GiB"
         report["Library filesystem"] = f"{disk.free / 1024**3:.2f} GiB free of {disk.total / 1024**3:.2f} GiB"
+        report.update(volume_growth.describe_partition(manager.pool_volume()))
         reserve = storage_maintenance.pool_reserve(disk.total)
         report["System reserve"] = f"{reserve / 1024**3:.2f} GiB"
         report["Available for music"] = f"{limit - used:.2f} GiB"

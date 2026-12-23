@@ -1,0 +1,9 @@
+[Unit]
+Description=Grow the enrolled Aoede library filesystem (%i)
+After=local-fs.target
+RequiresMountsFor=/opt/saas-data/pool
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/aoede-volume-growth.py %i
+TimeoutStartSec=infinity

@@ -116,6 +116,23 @@ Compose rotates each service’s Docker logs at 10 MiB and retains up to three f
 
 If the backend or downloader is stale, use **Updates → Repair installation** after downloads finish. It rebuilds both services from installed files and interrupts playback. It does not fetch another revision or migrate the database. Use **Apply Update** for new revisions. The updater builds affected images one at a time before restarting services. Each build and the restart get separate time limits of `COMPOSE_UPDATE_TIMEOUT_SECONDS` (default 2400, range 300–7200). Retrying a failed build reuses Docker’s cached layers.
 
+### Expanding a VM disk
+
+In **Diagnostics → Check files and measure storage**, compare the library partition with its parent disk. Aoede reports available space after the last partition when Linux exposes that geometry. After the partition and filesystem are grown, the library capacity adjusts automatically.
+
+For a Linux VM with systemd, a writable ext4 library volume on the last partition of a GPT disk and a verified backup, the optional guest timer can grow the enrolled filesystem. Run the following **inside the VM**, from the repository root. Debian and Ubuntu need `cloud-guest-utils`, `e2fsprogs` and Python 3.
+
+```bash
+library_uuid=$(findmnt -rn -o UUID --target /opt/saas-data/pool)
+: "${library_uuid:?Library filesystem UUID could not be determined}"
+sudo install -D -m 0644 Aoede/concierge/volume_growth.py /usr/local/libexec/aoede-volume-growth.py
+sudo install -m 0644 Aoede/deployment-templates/aoede-volume-growth@.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now "aoede-volume-growth@$library_uuid.timer"
+```
+
+The service checks the volume at boot and every five minutes. It verifies the mounted filesystem UUID before resizing. For a different library path, set `--volume` in the host service command and enroll the UUID of that mount. LVM and encrypted volumes require their own guest-side expansion procedure. Check results with `journalctl -u "aoede-volume-growth@$library_uuid.service"`.
+
 ### Wrapped generation and stories
 
 In **Wrapped**, enable the feature, set its visibility dates and check the selected year. Regenerate summaries if needed. Completed listening events feed the annual rankings. Finalized snapshots stay fixed. Back up before a user reset or tracking purge. [Listener guide and example story](WRAPPED-CAMPAIGN.md)
