@@ -183,7 +183,7 @@ async def preview_playback(
             video_id = url.split("v=")[-1].split("&")[0] if "v=" in url else url.split("/")[-1]
             target_url = await youtube_service.youtube_service.get_audio_stream_url(video_id)
         except Exception as e:
-            logger.debug("Direct YouTube preview stream lookup failed for %s: %s", url, e)
+            logger.debug("Direct YouTube preview stream lookup failed: %s", type(e).__name__)
 
     # B. Search Fallback (Title)
     elif not target_url and title:
@@ -197,7 +197,7 @@ async def preview_playback(
             if yt_res:
                 target_url = await youtube_service.youtube_service.get_audio_stream_url(yt_res[0]["id"])
         except Exception as e:
-            logger.debug("YouTube preview search fallback failed for %s: %s", clean_query, e)
+            logger.debug("YouTube preview search fallback failed: %s", type(e).__name__)
 
     if not target_url:
         return Response(content="Preview not found", status_code=404)
@@ -217,7 +217,7 @@ async def preview_playback(
             try:
                 async with client.stream("GET", target_url, headers=upstream_headers) as resp:
                     if resp.status_code >= 400:
-                        logger.warning("Preview proxy remote error %s for %s", resp.status_code, target_url[:60])
+                        logger.warning("Preview proxy remote error %s", resp.status_code)
                         return
 
                     async for chunk in resp.aiter_bytes(chunk_size=16384):
@@ -226,7 +226,7 @@ async def preview_playback(
                 # Client disconnected or network error - suppress noise
                 pass
             except Exception as e:
-                logger.warning("Preview proxy runtime error: %s", e)
+                logger.warning("Preview proxy runtime error: %s", type(e).__name__)
 
     return StreamingResponse(
         stream_generator(),

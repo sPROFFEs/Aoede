@@ -75,7 +75,7 @@ class SpotifyService:
             resp = await self.client.post(url, data=data, auth=(client_id, client_secret))
 
             if resp.status_code != 200:
-                logger.warning("Spotify token request failed: %s", resp.text)
+                logger.warning("Spotify token request failed: HTTP %s", resp.status_code)
                 return None
 
             res = resp.json()
@@ -96,7 +96,7 @@ class SpotifyService:
 
             return token
         except Exception as e:
-            logger.warning("Spotify token error: %s", e)
+            logger.warning("Spotify token error: %s", type(e).__name__)
             return None
 
     async def validate_credentials(self, client_id: str, client_secret: str) -> bool:
@@ -177,7 +177,7 @@ class SpotifyService:
         try:
             resp = await self.client.get(url, headers=headers, params=params)
             if resp.status_code != 200:
-                logger.warning("Spotify search failed with status %s: %s", resp.status_code, resp.text)
+                logger.warning("Spotify search failed with status %s", resp.status_code)
                 return []
 
             data = resp.json()
@@ -215,7 +215,7 @@ class SpotifyService:
                 )
             return items
         except Exception as e:
-            logger.warning("Spotify search exception: %s", e)
+            logger.warning("Spotify search exception: %s", type(e).__name__)
             return []
 
     async def get_recommendations(
@@ -314,7 +314,7 @@ class SpotifyService:
             return items
 
         except Exception as e:
-            logger.warning("Spotify recommendations exception: %s", e)
+            logger.warning("Spotify recommendations exception: %s", type(e).__name__)
             return []
 
     async def get_new_releases(
@@ -343,7 +343,7 @@ class SpotifyService:
         try:
             resp = await self.client.get(url, headers=headers, params=params)
             if resp.status_code != 200:
-                logger.warning("Spotify new releases failed: %s", resp.text)
+                logger.warning("Spotify new releases failed: HTTP %s", resp.status_code)
                 return []
 
             data = resp.json()
@@ -367,7 +367,7 @@ class SpotifyService:
 
             return items
         except Exception as e:
-            logger.warning("Spotify fetch error: %s", e)
+            logger.warning("Spotify fetch error: %s", type(e).__name__)
             return []
 
     async def get_artist_albums(
@@ -420,7 +420,7 @@ class SpotifyService:
             out.sort(key=lambda a: a.get("release_date") or "", reverse=True)
             return out
         except Exception as e:
-            logger.warning("Spotify artist albums exception: %s", e)
+            logger.warning("Spotify artist albums exception: %s", type(e).__name__)
             return []
 
     async def get_artist_by_name(self, client_id: str, client_secret: str, name: str) -> Optional[Dict]:
@@ -455,7 +455,7 @@ class SpotifyService:
                 "popularity": a.get("popularity", 0),
             }
         except Exception as e:
-            logger.warning("Spotify artist resolve exception: %s", e)
+            logger.warning("Spotify artist resolve exception: %s", type(e).__name__)
             return None
 
     async def get_embed_preview(self, track_id: str) -> Optional[str]:
@@ -478,7 +478,7 @@ class SpotifyService:
             return preview_url
 
         except Exception as e:
-            logger.warning("Spotify embed preview scrape error: %s", e)
+            logger.warning("Spotify embed preview scrape error: %s", type(e).__name__)
             return None
 
 

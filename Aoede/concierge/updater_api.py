@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import html
+import logging
 import secrets
 from pathlib import Path
 
@@ -9,6 +10,10 @@ import operations_service
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
+
+# Raw HTTP logs include query credentials, signed paths and provider keys.
+for _http_logger in ("uvicorn.access", "httpx", "httpcore"):
+    logging.getLogger(_http_logger).setLevel(logging.WARNING)
 
 app = FastAPI()
 UPDATER_SOURCE_FILES = (

@@ -44,6 +44,10 @@ from slowapi.errors import RateLimitExceeded
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
+# Raw HTTP logs include query credentials, signed paths and provider keys.
+for _http_logger in ("uvicorn.access", "httpx", "httpcore"):
+    logging.getLogger(_http_logger).setLevel(logging.WARNING)
+
 logging.basicConfig(
     level=os.getenv("AOEDE_LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
@@ -769,9 +773,6 @@ async def gateway(username: str, path: str, request: Request, db: Session = Depe
     if (username or "").lower() in RESERVED_GATEWAY_PREFIXES:
         return JSONResponse({"error": "Not found"}, status_code=404)
 
-    # 1. DEBUG LOGS FOR SUBSONIC (Only Errors/Warns)
-    # k = request.method + " " + path
-
     # 2. AUTH RÁPIDA (Sin DB)
     authorized = False
 
@@ -805,9 +806,8 @@ async def gateway(username: str, path: str, request: Request, db: Session = Depe
                     try:
                         hex_str = p[4:]
                         p = bytes.fromhex(hex_str).decode("utf-8")
-                    except Exception as ex:
-                        logger.warning("Failed to decode enc password for user %s: %s", username, ex)
-                        pass
+                    except (ValueError, UnicodeDecodeError):
+                        logger.warning("Malformed Subsonic password encoding")
 
                 valid = await asyncio.to_thread(auth.verify_password, p, user_db.hashed_password if user_db else None)
                 if auth.user_can_login(user_db) and valid:
@@ -815,16 +815,9 @@ async def gateway(username: str, path: str, request: Request, db: Session = Depe
                     security.clear_attempts(request)
                 else:
                     security.register_failed_attempt(request, username)
-                    logger.warning("Invalid password for user %s from client %s", username, params.get("c"))
-            else:
-                if not u or not p:
-                    # Silent fail for missing credentials is ok, but log if it looks like a login attempt
-                    if "ping" in path:
-                        logger.warning("Missing credentials for %s", path)
 
     if not authorized:
         if "rest/" in path:
-            logger.warning("Returning 403 for path %s and user %s", path, username)
             return JSONResponse({"error": {"code": 40, "message": "Auth failed"}}, status_code=403)
         return RedirectResponse(f"/login?next={username}/{path}")
 

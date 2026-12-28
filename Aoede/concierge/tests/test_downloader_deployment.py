@@ -149,6 +149,10 @@ def test_auth_browser_proxy_supports_cookie_and_legacy_query_handoff():
     assert "proxy_set_header Cookie $http_cookie;" in authorization
     assert "proxy_set_header X-Auth-Browser-Session $auth_browser_session;" in authorization
     assert "proxy_set_header X-Auth-Browser-Token $auth_browser_token;" in authorization
+    for header in ("Cookie", "Authorization", "Referer", "X-Auth-Browser-Token", "X-Auth-Browser-Session"):
+        assert f'proxy_set_header {header} "";' in location
+    assert "proxy_hide_header Set-Cookie;" in location
+    assert 'add_header Cache-Control "private, no-store" always;' in location
     assert "set $auth_browser_session $arg_session_id;" in location
     assert "set $auth_browser_token $arg_token;" in location
     assert 'add_header X-Frame-Options "SAMEORIGIN" always;' in location

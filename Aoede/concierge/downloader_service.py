@@ -44,6 +44,10 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
+def _safe_reason(reason: str) -> str:
+    return re.sub(r"https?://\S+", "[url]", (reason or "").strip(), flags=re.IGNORECASE)
+
+
 class DownloadManager:
     def __init__(self, db: Session, user_id: int):
         self.db = db
@@ -86,13 +90,13 @@ class DownloadManager:
             logger.error(f"Failed to log progress: {e}")
 
     def _set_last_reason(self, reason: str):
-        self._last_download_reason = (reason or "").strip()
+        self._last_download_reason = _safe_reason(reason)
 
     def _set_engine_used(self, engine: str):
         self._engine_used = (engine or "").strip() or None
 
     def _append_fallback_reason(self, reason: str):
-        reason = (reason or "").strip()
+        reason = _safe_reason(reason)
         if reason and reason not in self._fallback_reasons:
             self._fallback_reasons.append(reason[:500])
 
@@ -102,7 +106,7 @@ class DownloadManager:
         return " | ".join(self._fallback_reasons)[-2000:]
 
     def _normalize_download_error(self, error: Exception | str) -> tuple[str, str]:
-        message = str(error or "").strip()
+        message = _safe_reason(str(error or ""))
         lower = message.lower()
         if any(
             term in lower
@@ -360,13 +364,7 @@ class DownloadManager:
         Extracts a normalized source_id from a URL for deduplication.
         Returns the same format stored in Track.source_id.
         """
-        sid = track_identity.extract_source_id_from_url(url)
-        if sid:
-            logger.info(f"Extracted source ID: {sid} from {url}")
-            return sid
-
-        logger.warning(f"Could not extract source_id from URL: {url}")
-        return None
+        return track_identity.extract_source_id_from_url(url)
 
     def _resolve_cookie_file(self, temp_dir: str) -> str | None:
         cookies = downloader_worker_client.read_youtube_cookies(self.settings)
@@ -628,12 +626,6 @@ class DownloadManager:
                     self.db.commit()
 
                 if processed_count == 0:
-                    # DEBUG: List directory contents to see what happened
-                    try:
-                        files_in_temp = os.listdir(temp_dir)
-                        logger.error(f"No processed files. Temp dir contents: {files_in_temp}")
-                    except:
-                        pass
                     raise Exception("No audio files were produced by the downloader.")
 
                 # 4. Finalizar
@@ -656,7 +648,7 @@ class DownloadManager:
                     refresh_user_smart_playlists(self.db, job.owner)
 
             except Exception as e:
-                logger.error(f"Critical error in job {job_id}: {e}")
+                logger.error("Download job %s failed (%s)", job_id, type(e).__name__)
                 job = self.db.merge(job)
                 error_type, normalized_error = self._normalize_download_error(e)
                 job.status = "failed"
@@ -863,7 +855,7 @@ class DownloadManager:
             self._set_last_reason(f"Federation stream HTTP error: {e}")
             return False
         except Exception as e:
-            logger.exception("Federation direct download error")
+            logger.error("Federation direct download error: %s", type(e).__name__)
             self._set_last_reason(f"Federation download error: {e}")
             return False
 
@@ -950,7 +942,7 @@ class DownloadManager:
             "amazon",
         ]
         try:
-            logger.info(f"SpotiFLAC CMD: {' '.join(cmd)}")
+            logger.info("Starting SpotiFLAC")
             process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             stdout, stderr = process.communicate(timeout=2400)
 
@@ -962,13 +954,13 @@ class DownloadManager:
             if process.returncode == 0 and not self._has_downloaded_audio(folder):
                 self._set_last_reason("SpotiFLAC finished without producing an audio file.")
             else:
-                self._set_last_reason(combined or f"SpotiFLAC exited with code {process.returncode}.")
+                self._set_last_reason(f"SpotiFLAC exited with code {process.returncode}.")
             if combined:
-                logger.warning(f"SpotiFLAC error: {combined}")
+                logger.warning("SpotiFLAC failed with status %s", process.returncode)
             return False
         except Exception as e:
-            self._set_last_reason(f"SpotiFLAC exception: {e}")
-            logger.error(f"SpotiFLAC Ex: {e}")
+            self._set_last_reason(f"SpotiFLAC exception: {type(e).__name__}")
+            logger.error(f"SpotiFLAC Ex: {type(e).__name__}")
             return False
 
     def _build_spotify_ytsearch_query(self, url: str) -> str | None:
@@ -1017,7 +1009,7 @@ class DownloadManager:
             query = f"ytsearch1:{artist} {title} official audio".strip()
             return query if query != "ytsearch1: official audio" else None
         except Exception as e:
-            logger.warning(f"Spotify fallback metadata resolve failed: {e}")
+            logger.warning("Spotify fallback metadata resolve failed: %s", type(e).__name__)
             return None
 
     def _build_spotify_ytsearch_queries(self, url: str) -> list[str]:
@@ -1058,7 +1050,7 @@ class DownloadManager:
             return False
 
         for index, query in enumerate(queries, start=1):
-            logger.info(f"[Job {job_id}] Spotify fallback query {index}/{len(queries)}: {query}")
+            logger.info(f"[Job {job_id}] Spotify fallback query {index}/{len(queries)}")
             self._log(job_id, f"Spotify fallback search {index}/{len(queries)}...", 65)
             if self._handle_ytdlp_robust(query, folder, job_id):
                 self._set_engine_used("yt-dlp-spotify-fallback")
@@ -1112,19 +1104,7 @@ class DownloadManager:
             )
 
         try:
-            safe_cmd = []
-            skip_next = False
-            for i, part in enumerate(cmd):
-                if skip_next:
-                    skip_next = False
-                    continue
-                if part in ["--client-secret", "--cookie-file"] and i + 1 < len(cmd):
-                    safe_cmd.extend([part, "***"])
-                    skip_next = True
-                else:
-                    safe_cmd.append(part)
-
-            logger.info(f"SpotDL CMD (Auth={use_auth}): {' '.join(safe_cmd)}")
+            logger.info("Starting spotDL (auth=%s)", use_auth)
             process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             stdout, stderr = process.communicate(timeout=2400)
 
@@ -1147,18 +1127,15 @@ class DownloadManager:
                     self._set_last_reason("spotDL hit the upstream Spotify metadata bug: missing 'genres'.")
                     logger.warning("SpotDL metadata parsing bug detected: missing 'genres'")
                 elif process.returncode == 0:
-                    self._set_last_reason(combined or "spotDL finished without producing an audio file.")
-                    logger.warning(f"SpotDL exited 0 but produced no audio. Output: {combined[:300]}")
+                    self._set_last_reason("spotDL finished without producing an audio file.")
+                    logger.warning("SpotDL exited 0 but produced no audio")
                 else:
-                    self._set_last_reason(combined or f"spotDL exited with code {process.returncode}.")
-                    if combined:
-                        logger.warning(f"SpotDL Error: {combined}")
-                    else:
-                        logger.warning(f"SpotDL Error: returncode={process.returncode} sin salida en stdout/stderr")
+                    self._set_last_reason(f"spotDL exited with code {process.returncode}.")
+                    logger.warning("SpotDL failed with status %s", process.returncode)
                 return False
         except Exception as e:
-            self._set_last_reason(f"spotDL exception: {e}")
-            logger.error(f"SpotDL Ex: {e}")
+            self._set_last_reason(f"spotDL exception: {type(e).__name__}")
+            logger.error(f"SpotDL Ex: {type(e).__name__}")
             return False
 
     def _handle_ytdlp_robust(self, url, folder, job_id):
@@ -1301,7 +1278,7 @@ class DownloadManager:
                         logger.warning(f"[Job {job_id}] YouTube bot challenge detected.")
                     else:
                         self._set_last_reason(str(e))
-                    logger.warning(f"[Job {job_id}] Strategy {i + 1} failed: {err_str[:140]}...")
+                    logger.warning(f"[Job {job_id}] Strategy {i + 1} failed: {type(e).__name__}")
                     continue
             return False
 

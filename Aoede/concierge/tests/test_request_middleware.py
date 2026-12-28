@@ -185,3 +185,34 @@ def test_slow_response_log_uses_route_template_only(monkeypatch, caplog):
     asyncio.run(middleware(scope, _receive, capture))
     assert "/private/{user}" in caplog.text
     assert "alice" not in caplog.text and "example" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "response_headers, expected",
+    [
+        ([], "private, no-store"),
+        ([(b"cache-control", b"private, max-age=60")], "private, max-age=60"),
+        ([(b"cache-control", b"public"), (b"set-cookie", b"session=test")], "private, no-store"),
+    ],
+)
+def test_authorized_cache_policy(response_headers, expected):
+    scope = _http_scope()
+    scope["headers"].append((b"authorization", b"Bearer test"))
+    sent = []
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": response_headers})
+        await send({"type": "http.response.body", "body": b""})
+
+    async def capture(message):
+        sent.append(message)
+
+    middleware = RequestContextMiddleware(
+        app,
+        language_context=ContextVar("language"),
+        supported_languages={"en"},
+        default_language="en",
+        validate_request=lambda _: None,
+    )
+    asyncio.run(middleware(scope, _receive, capture))
+    assert Headers(raw=sent[0]["headers"])["cache-control"] == expected

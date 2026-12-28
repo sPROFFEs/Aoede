@@ -276,3 +276,15 @@ def test_auth_browser_uses_path_scoped_cookie_for_page_assets_and_websocket():
     assert "httponly=True" in source
     assert 'samesite="strict"' in source
     assert '"token": token' not in source
+
+
+def test_download_diagnostics_keep_error_category_without_signed_urls(monkeypatch):
+    manager = _manager(monkeypatch, "automatic")
+    error = "YouTube returned HTTP 403 https://example.test/private?signature=synthetic"
+    manager._set_last_reason(error)
+    manager._append_fallback_reason(error)
+    category, message = manager._normalize_download_error(error)
+    assert category == "youtube_http_403"
+    assert (
+        message == manager._last_download_reason == manager._fallback_reason_text() == "YouTube returned HTTP 403 [url]"
+    )

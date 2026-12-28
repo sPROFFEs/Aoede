@@ -646,3 +646,33 @@ def test_cookie_permission_failure_removes_secret_file(tmp_path, monkeypatch):
     assert state.status == "failed"
     assert state.request.youtube_cookies is None
     assert not (tmp_path / "jobs" / request.job_id / ".cookies.txt").exists()
+
+
+def test_command_failure_keeps_credentials_out_of_logs_and_result(monkeypatch, caplog):
+    import logging
+
+    url = "https://example.test/media?api_key=synthetic-key"
+    request = worker.DownloadRequest(job_id="private-job", url=url, spotify_client_secret="synthetic-secret")
+
+    def fail(*args, **kwargs):
+        raise OSError(f"failed {url} synthetic-secret")
+
+    monkeypatch.setattr(worker.subprocess, "Popen", fail)
+    with caplog.at_level(logging.INFO, logger=worker.logger.name):
+        ok, reason = worker._run_command(
+            worker.JobState(request), ["spotdl", url, "--client-secret", "synthetic-secret"]
+        )
+    assert not ok and "private-job" in caplog.text
+    assert "synthetic" not in caplog.text + reason
+
+
+def test_http_access_logs_do_not_record_query_credentials(caplog):
+    import logging
+
+    import httpx
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(200))
+    with caplog.at_level(logging.INFO), httpx.Client(transport=transport) as client:
+        client.get("https://example.test/", params={"api_key": "synthetic"})
+        logging.getLogger("uvicorn.access").info("GET /?token=synthetic")
+    assert "synthetic" not in caplog.text

@@ -107,8 +107,10 @@ class RequestContextMiddleware:
                 for name, value in SECURITY_HEADERS.items():
                     if name not in headers:
                         headers[name] = value
-                if "cache-control" not in headers and (
-                    request.cookies.get("access_token") or scope["path"] == "/login"
+                if "set-cookie" in headers or scope["path"] == "/login":
+                    headers["Cache-Control"] = "private, no-store"
+                elif "cache-control" not in headers and (
+                    request.cookies.get("access_token") or "authorization" in request.headers
                 ):
                     headers["Cache-Control"] = "private, no-store"
             await send(message)

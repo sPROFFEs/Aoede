@@ -26,6 +26,10 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# Raw HTTP logs include query credentials, signed paths and provider keys.
+for _http_logger in ("uvicorn.access", "httpx", "httpcore"):
+    logging.getLogger(_http_logger).setLevel(logging.WARNING)
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("aoede.downloader_worker")
 
@@ -160,7 +164,7 @@ class JobState:
         if not reason:
             return
         with self.lock:
-            clipped = reason[-500:]
+            clipped = _redact_output(reason, self.request)[-500:]
             if clipped not in self.fallback_reasons:
                 self.fallback_reasons.append(clipped)
             self.updated_at = time.time()
@@ -255,7 +259,7 @@ def _spotiflac_client(provider: str):
     except HTTPException:
         raise
     except Exception as exc:
-        logger.warning("Could not initialize SpotiFLAC provider %s: %s", provider, exc)
+        logger.warning("Could not initialize SpotiFLAC provider %s: %s", provider, type(exc).__name__)
         raise HTTPException(status_code=503, detail="SpotiFLAC provider runtime is unavailable") from exc
 
 
@@ -519,7 +523,9 @@ def start_auth_browser(request: BrowserStartRequest) -> dict:
     except RuntimeError as exc:
         if str(exc) == "auth_browser_already_running":
             raise HTTPException(status_code=409, detail="auth_browser_already_running") from exc
-        logger.warning("Authentication browser startup failed for provider %s: %s", request.provider, exc)
+        logger.warning(
+            "Authentication browser startup failed for provider %s: %s", request.provider, type(exc).__name__
+        )
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -608,7 +614,7 @@ async def start_provider_auth(provider: str) -> dict:
             except HTTPException:
                 raise
             except Exception as exc:
-                logger.warning("SpotiFLAC provider %s bootstrap failed: %s", provider, exc)
+                logger.warning("SpotiFLAC provider %s bootstrap failed: %s", provider, type(exc).__name__)
                 raise HTTPException(status_code=502, detail="Provider verification could not be started") from exc
             finally:
                 await client.aclose()
@@ -656,7 +662,7 @@ async def complete_provider_auth_callback(
                     raise RuntimeError("provider did not return an authenticated session")
                 _manual_connection_succeeded(provider)
             except Exception as exc:
-                logger.warning("SpotiFLAC provider %s callback exchange failed: %s", provider, exc)
+                logger.warning("SpotiFLAC provider %s callback exchange failed: %s", provider, type(exc).__name__)
                 return _verification_result_page(
                     "The provider grant could not be exchanged.", success=False, status_code=502
                 )
@@ -681,7 +687,7 @@ async def complete_provider_auth(provider: str, request: ProviderGrantRequest) -
                 _manual_connection_succeeded(provider)
                 return {"status": "connected", "provider": _spotiflac_provider_status(provider)}
             except Exception as exc:
-                logger.warning("SpotiFLAC provider %s grant exchange failed: %s", provider, exc)
+                logger.warning("SpotiFLAC provider %s grant exchange failed: %s", provider, type(exc).__name__)
                 raise HTTPException(status_code=502, detail="Provider verification could not be completed") from exc
             finally:
                 await client.aclose()
@@ -712,7 +718,7 @@ async def complete_provider_browser_auth(provider: str) -> dict:
                 auth_browser_manager.clear_captured_grant(provider)
                 return result
             except Exception as exc:
-                logger.warning("SpotiFLAC provider %s captured grant exchange failed: %s", provider, exc)
+                logger.warning("SpotiFLAC provider %s captured grant exchange failed: %s", provider, type(exc).__name__)
                 raise HTTPException(status_code=502, detail="Provider verification could not be completed") from exc
             finally:
                 await client.aclose()
@@ -806,6 +812,8 @@ def _redact_output(value: str, request: DownloadRequest) -> str:
     for secret in (request.spotify_client_secret, request.youtube_cookies):
         if secret:
             cleaned = cleaned.replace(secret, "***")
+    # Provider URLs may contain signed paths, OAuth parameters or search terms.
+    cleaned = re.sub(r"https?://[^\s]+", "[url]", cleaned, flags=re.IGNORECASE)
     return cleaned[-MAX_LOG_LENGTH:]
 
 
@@ -832,13 +840,7 @@ def _stop_process(process: subprocess.Popen) -> None:
 
 
 def _run_command(state: JobState, command: list[str], timeout: int = 2400) -> tuple[bool, str]:
-    safe_command = list(command)
-    for flag in ("--client-secret", "--cookie-file"):
-        if flag in safe_command:
-            index = safe_command.index(flag)
-            if index + 1 < len(safe_command):
-                safe_command[index + 1] = "***"
-    logger.info("Worker job %s command: %s", state.request.job_id, " ".join(safe_command))
+    logger.info("Worker job %s starting %s", state.request.job_id, Path(command[0]).name)
     _raise_if_cancelled(state)
     process = None
     try:
@@ -868,7 +870,7 @@ def _run_command(state: JobState, command: list[str], timeout: int = 2400) -> tu
     except Exception as exc:
         if process is not None:
             _stop_process(process)
-        return False, str(exc)
+        return False, _redact_output(str(exc), state.request)
     output = _redact_output((stderr or stdout or "").strip(), state.request)
     return process.returncode == 0, output or f"Command exited with code {process.returncode}"
 
@@ -1016,7 +1018,7 @@ def _spotify_search_queries(request: DownloadRequest) -> list[str]:
             candidates.extend([f"{no_parens} audio", f"{no_parens} topic", f"{no_parens} official audio"])
         return [f"ytsearch1:{candidate}" for candidate in dict.fromkeys(candidates) if candidate.strip()]
     except Exception as exc:
-        logger.warning("Spotify metadata fallback failed for worker job %s: %s", request.job_id, exc)
+        logger.warning("Spotify metadata fallback failed for worker job %s: %s", request.job_id, type(exc).__name__)
         return []
 
 
@@ -1104,7 +1106,7 @@ def _run_ytdlp(state: JobState, url: str, folder: Path, cookie_path: Path | None
                     )
                     continue
                 last_error = _redact_output(str(exc), state.request)
-                logger.warning("Worker job %s yt-dlp strategy failed: %s", state.request.job_id, last_error[:200])
+                logger.warning("Worker job %s yt-dlp strategy failed: %s", state.request.job_id, type(exc).__name__)
         return False
 
     state.update(progress=max(55, state.progress), message="Trying yt-dlp source strategies")
@@ -1175,12 +1177,12 @@ def _run_job(state: JobState) -> None:
             error_type="cancelled",
         )
     except Exception as exc:
-        logger.exception("Worker job %s failed", state.request.job_id)
+        logger.error("Worker job %s failed (%s)", state.request.job_id, type(exc).__name__)
         state.update(
             status="failed",
             progress=100,
             message="Download failed",
-            error=str(exc)[-MAX_LOG_LENGTH:],
+            error=_redact_output(str(exc), state.request),
             error_type="worker_error",
         )
     finally:
