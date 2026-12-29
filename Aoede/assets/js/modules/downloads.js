@@ -562,7 +562,7 @@ export async function triggerDownload(trackData) {
       track = JSON.parse(decodeURIComponent(atob(trackData)));
     } catch (e) {
       console.error('Failed to decode track data', e);
-      return;
+      return false;
     }
   }
 
@@ -582,14 +582,16 @@ export async function triggerDownload(trackData) {
     if (res.ok) {
       const payload = await res.json();
       ui.showToast(payload.message || 'Download queued', 'success');
-      await openDownloadsModal();
+      void openDownloadsModal();
+      return true;
     } else {
       const err = await res.json();
-      ui.showToast(err.error || 'Failed', 'error');
+      ui.showToast(err.error || err.detail || 'Failed', 'error');
     }
   } catch (e) {
     ui.showToast('Network error', 'error');
   }
+  return false;
 }
 
 export function showDownloadConfirmModal(track) {

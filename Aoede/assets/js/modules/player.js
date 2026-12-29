@@ -486,7 +486,7 @@ function inferArtworkMime(url) {
 
 function updateMediaSessionMetadata(track) {
   if (!('mediaSession' in navigator) || !track) return;
-  const artworkUrl = track.thumbnail || '/static/img/default_cover.png';
+  const artworkUrl = track.thumbnail || '/assets/img/default_cover.png';
 
   const metaObj = {
     title: track.title || 'Unknown',
@@ -758,7 +758,7 @@ function setPlayerCover(cover, thumbnail) {
   if (!cover) return;
   cover.onerror = () => setPlayerCover(cover, null);
   if (!thumbnail) cover.onerror = null;
-  cover.src = thumbnail || '/static/img/default_cover.png';
+  cover.src = thumbnail || '/assets/img/default_cover.png';
 }
 
 export function updatePlayerUI(track) {

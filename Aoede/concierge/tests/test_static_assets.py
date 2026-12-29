@@ -107,3 +107,14 @@ def test_first_party_frontend_stays_inside_download_budgets():
     assert vitrine.stat().st_size < 48_000
     assert vice.stat().st_size < 24_000
     assert cyberpunk.stat().st_size < 12_000
+
+
+def test_asset_version_survives_restart_but_changes_on_update(tmp_path):
+    from shared_templates import _compute_static_version
+
+    script = tmp_path / "main.js"
+    script.write_text("version 1")
+    version = _compute_static_version(tmp_path)
+    assert _compute_static_version(tmp_path) == version
+    script.write_text("version 2 with changes")
+    assert _compute_static_version(tmp_path) != version

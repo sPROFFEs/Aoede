@@ -197,8 +197,7 @@ export async function fetchMixes(options = {}) {
   return await res.json();
 }
 
-export async function fetchDiscoveryFeed(limit = 20, category = 'all') {
-  const controller = new AbortController();
+export async function fetchDiscoveryFeed(limit = 20, category = 'all', controller = new AbortController()) {
   const timeout = setTimeout(() => controller.abort(), 20000);
   try {
     const suffix = category === 'all' ? '' : `&category=${encodeURIComponent(category)}`;

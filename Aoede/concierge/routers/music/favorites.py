@@ -231,7 +231,7 @@ def schedule_navidrome_sync(user_id: int, username: str, delay_seconds: float = 
 
 
 @router.get("/api/favorites")
-async def list_favorites(request: Request, db: Session = Depends(get_db)):
+def list_favorites(request: Request, db: Session = Depends(get_db)):
     """Get user's favorite tracks from the local database."""
     user = get_current_user_safe(db, request)
     if not user:
@@ -267,8 +267,8 @@ async def list_favorites(request: Request, db: Session = Depends(get_db)):
             ]
         )
     except Exception as e:
-        logger.warning("Favorites endpoint error: %s", e)
-        return JSONResponse([])
+        logger.warning("Favorites endpoint error: %s", type(e).__name__)
+        return JSONResponse({"error": "Favorites unavailable"}, status_code=503)
 
 
 @router.post("/api/favorites/{track_id}")

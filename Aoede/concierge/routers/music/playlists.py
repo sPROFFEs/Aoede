@@ -1112,7 +1112,7 @@ async def reset_playlist_cover(playlist_id: int, request: Request, db: Session =
 
 
 @router.get("/api/tracks/{track_id}/playlists")
-async def get_playlists_containing_track(track_id: int, request: Request, db: Session = Depends(get_db)):
+def get_playlists_containing_track(track_id: int, request: Request, db: Session = Depends(get_db)):
     """Returns the IDs of playlists owned by the current user that
     already contain this track. The "Add to playlist" modal uses this
     to render a green check (already added) instead of a "+" button

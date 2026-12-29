@@ -33,7 +33,7 @@ function remoteRoom(room, key) {
       id: `${key}:${itemId}`,
       db_id: null,
       is_local: false,
-      thumbnail: '/static/img/default_cover.png',
+      thumbnail: '/assets/img/default_cover.png',
       stream_url: apiPath(`/rooms/${key}/stream/${itemId}`)
     };
   return {
@@ -358,7 +358,7 @@ function paintRoom(container) {
   container.innerHTML = `
     ${ui.homeTabsBar('party')}
     <section class="party-room-hero">
-      <div class="party-now-cover">${current ? `<img src="${ui.escHtml(current.thumbnail)}" onerror="this.src='/static/img/default_cover.png'">` : `<i data-lucide="radio-tower"></i>`}</div>
+      <div class="party-now-cover">${current ? `<img src="${ui.escHtml(current.thumbnail)}" data-cover-fallback>` : `<i data-lucide="radio-tower"></i>`}</div>
       <div class="party-room-title"><span class="hero-kicker">Live party · <span id="party-connection-status">Connected</span></span><h1>${ui.escHtml(room.name)}</h1>
         <p>Hosted by ${ui.escHtml(room.owner_username)} · ${Number(room.active_users) || 0}/${Number(room.max_users) || 0} listening</p>
         <div class="party-participants">${participants.map((p) => `<span><i data-lucide="user-round"></i>${ui.escHtml(p.username)}</span>`).join('') || '<span>Connecting listeners…</span>'}</div>
@@ -387,7 +387,7 @@ function paintRoom(container) {
                 .map(
                   (item, index) => `<div class="party-queue-row${index === room.current_index ? ' current' : ''}">
                     <span class="party-queue-index">${index === room.current_index ? '<i data-lucide="volume-2"></i>' : index + 1}</span>
-                    <img src="${ui.escHtml(item.track.thumbnail)}" loading="lazy" onerror="this.src='/static/img/default_cover.png'">
+                    <img src="${ui.escHtml(item.track.thumbnail)}" loading="lazy" data-cover-fallback>
                     <span class="party-queue-copy"><strong>${ui.escHtml(item.track.title)}</strong><small>${ui.escHtml(item.track.artist)}${item.added_by ? ` · added by ${ui.escHtml(item.added_by)}` : ''}</small></span>
                     ${room.is_owner ? `<button class="party-row-remove" onclick="removePartyTrack(${Number(item.item_id)})" aria-label="Remove"><i data-lucide="x"></i></button>` : ''}
                   </div>`
@@ -502,7 +502,7 @@ export function searchTracks(query) {
           const badge = isFed
             ? `<span style="font-size:0.65rem; background:rgba(255,255,255,0.12); padding:1px 5px; border-radius:4px; margin-left:4px;">🌐 ${ui.escHtml(track.origin_label || 'Federated')}</span>`
             : '';
-          return `<button class="party-search-row" data-track-index="${index}"><img src="${ui.escHtml(track.thumbnail)}" onerror="this.src='/static/img/default_cover.png'"><span><strong>${ui.escHtml(track.title)}</strong>${badge}<small>${ui.escHtml(track.artist)}</small></span><i data-lucide="plus"></i></button>`;
+          return `<button class="party-search-row" data-track-index="${index}"><img src="${ui.escHtml(track.thumbnail)}" data-cover-fallback><span><strong>${ui.escHtml(track.title)}</strong>${badge}<small>${ui.escHtml(track.artist)}</small></span><i data-lucide="plus"></i></button>`;
         })
         .join('');
       results.querySelectorAll('[data-track-index]').forEach((button) => {

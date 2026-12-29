@@ -1841,9 +1841,7 @@ def _delete_track_from_library(db: Session, track_id: int):
 
 
 @router.get("/api/library/search")
-async def admin_search_library(
-    q: str = "", db: Session = Depends(get_db), admin: database.User = Depends(get_current_admin)
-):
+def admin_search_library(q: str = "", db: Session = Depends(get_db), admin: database.User = Depends(get_current_admin)):
     """Search all tracks in the Pool (Admin only)"""
     from database import Track
     from fastapi.responses import JSONResponse

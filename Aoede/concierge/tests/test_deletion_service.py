@@ -218,3 +218,23 @@ def test_orm_foreign_keys_document_delete_semantics():
         table = database.Base.metadata.tables[table_name]
         foreign_key = next(iter(table.c[column_name].foreign_keys))
         assert foreign_key.ondelete == action
+
+
+def test_ack_only_marks_current_users_reviewed_requests(db_session, monkeypatch):
+    import json
+    from unittest.mock import patch
+
+    with patch("docker.from_env"):
+        from routers.music import delete_requests
+
+    rows = [
+        database.TrackDeleteRequest(user_id=uid, status=status, reason="test")
+        for uid, status in [(1, "approved"), (1, "rejected"), (1, "pending"), (2, "approved")]
+    ]
+    db_session.add_all(rows)
+    db_session.commit()
+    monkeypatch.setattr(delete_requests, "get_current_user_safe", lambda *_: database.User(id=1))
+    for count in (2, 0):
+        response = delete_requests.acknowledge_my_track_delete_responses(None, db_session)
+        assert json.loads(response.body)["updated"] == count
+    assert [row.user_seen_at is not None for row in rows] == [True, True, False, False]

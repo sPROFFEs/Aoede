@@ -44,7 +44,7 @@ export function resultsHtml(data) {
     .map(
       (item, index) => `
     <button class="library-card" data-collection-index="${index}" type="button">
-      <div class="library-card-cover"><img src="${ui.escHtml(item.thumbnail || '/static/img/default_cover.png')}" loading="lazy" alt="" onerror="this.src='/static/img/default_cover.png'"></div>
+      <div class="library-card-cover"><img src="${ui.escHtml(item.thumbnail || '/assets/img/default_cover.png')}" loading="lazy" alt="" data-cover-fallback></div>
       <div class="library-card-name">${ui.escHtml(item.name)}</div>
       <div class="library-card-sub">${item.kind === 'album' ? 'Album' : 'Playlist'} · ${ui.escHtml(item.source)} · ${ui.escHtml(item.artist || '')}</div>
       <span class="library-card-sub">Preview and import</span>

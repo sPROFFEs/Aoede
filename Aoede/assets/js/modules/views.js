@@ -215,6 +215,7 @@ let homeController;
 
 export async function loadView(view, param = null, options = {}) {
   const version = ++navigationVersion;
+  discoveryController?.abort();
   homeController?.abort();
   if (view !== 'search') search.cancelSearch();
   if (view !== 'library') library.cancelLibraryRequest();
@@ -295,11 +296,24 @@ export async function loadView(view, param = null, options = {}) {
       await renderExternalView(container, '/admin/song-delete-requests', isCurrent);
     else if (view === 'settings_user') await renderExternalView(container, '/user/settings', isCurrent);
     else if (view === 'help') await renderExternalView(container, '/help', isCurrent);
+    if (isCurrent() && ['home', 'public', 'party', 'community', 'discover_radios'].includes(view))
+      revealBrowseTab(container);
   } catch (e) {
     console.error(e);
     if (isCurrent())
       container.innerHTML = `<div class="empty-state" style="color:#e74c3c;">Error: ${ui.escHtml(e.message)}</div>`;
   }
+}
+
+// Move only the horizontal strip, leaving the page's scroll position intact.
+function revealBrowseTab(container) {
+  const tab = container.querySelector('.home-tabs .home-tab.active, .offline-shell .library-filter.active');
+  const strip = tab?.parentElement;
+  if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+  const item = tab.getBoundingClientRect();
+  const bounds = strip.getBoundingClientRect();
+  if (item.right > bounds.right || item.left < bounds.left)
+    strip.scrollLeft += item.left - bounds.left - (bounds.width - item.width) / 2;
 }
 
 // === EXTERNAL VIEW (HTMX) ===
@@ -900,7 +914,7 @@ export async function renderMix(container, mixKey, isCurrent = state.viewGuard()
   container.innerHTML = `
         <div class="playlist-header-section">
             <div class="playlist-cover-large">
-                <img src="${mix.thumbnail || '/static/img/default_cover.png'}" class="mix-cover-img" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'">
+                <img src="${mix.thumbnail || '/assets/img/default_cover.png'}" class="mix-cover-img" loading="lazy" decoding="async" data-cover-fallback>
             </div>
             <div class="playlist-info">
                 <p class="playlist-type">Personal Mix</p>
@@ -940,7 +954,7 @@ export async function renderMix(container, mixKey, isCurrent = state.viewGuard()
 // === CARD COMPONENT ===
 
 export function createCard(item) {
-  const img = item.thumbnail || '/static/img/default_cover.png';
+  const img = item.thumbnail || '/assets/img/default_cover.png';
   const data = btoa(encodeURIComponent(JSON.stringify(item)));
   const sourceMap = {
     spotify: { icon: 'music', color: '#1DB954' },
@@ -958,7 +972,7 @@ export function createCard(item) {
         <div class="card-img-container cover-loading">
             <img src="${ui.escHtml(img)}" loading="lazy" decoding="async"
                  onload="this.closest('.cover-loading')?.classList.remove('cover-loading')"
-                 onerror="this.closest('.cover-loading')?.classList.remove('cover-loading'); this.src='/static/img/default_cover.png'">
+                 data-cover-fallback>
             <div style="position:absolute;top:8px;right:8px;background:rgba(0,0,0,0.7);border-radius:50%;padding:4px;width:24px;height:24px;display:flex;align-items:center;justify-content:center;">
                 <i data-lucide="${sourceIcon}" style="color:${sourceColor};width:14px;height:14px;"></i>
             </div>
@@ -978,7 +992,7 @@ export function createCard(item) {
 // === PLAYLIST CARD COMPONENT ===
 
 export function createPlaylistCard(pl) {
-  const thumb = pl.thumbnail || '/static/img/default_cover.png';
+  const thumb = pl.thumbnail || '/assets/img/default_cover.png';
   const hasThumb = pl.thumbnail && !pl.thumbnail.includes('default');
   const ownerLine = pl.owner_username && !pl.is_owner ? `By ${ui.escHtml(pl.owner_username)} - ` : '';
   const visibilityLabel =
@@ -986,7 +1000,7 @@ export function createPlaylistCard(pl) {
 
   return `<div class="card glass-hover" role="link" tabindex="0" onkeydown="if(event.key==='Enter'){event.preventDefault();this.click()}" onclick="loadView('playlist', '${ui.escJs(String(pl.id))}')">
 <div class="card-img-container playlist-card-bg">
-            ${hasThumb ? `<img src="${ui.escHtml(thumb)}" class="card-img" alt="" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'">` : `<i data-lucide="list-music" class="playlist-icon-large"></i>`}
+            ${hasThumb ? `<img src="${ui.escHtml(thumb)}" class="card-img" alt="" loading="lazy" decoding="async" data-cover-fallback>` : `<i data-lucide="list-music" class="playlist-icon-large"></i>`}
 </div>
 <div class="playlist-card-copy">
 <div class="card-title">${ui.escHtml(pl.name)}</div>
@@ -996,11 +1010,11 @@ export function createPlaylistCard(pl) {
 }
 
 export function createMixCard(mix) {
-  const thumb = mix.thumbnail || '/static/img/default_cover.png';
+  const thumb = mix.thumbnail || '/assets/img/default_cover.png';
   const mixMeta = MIX_META[mix.key] || {};
   return `<div class="card glass-hover" onclick="loadView('mix', '${ui.escJs(mix.key)}')">
         <div class="card-img-container playlist-card-bg">
-            <img src="${ui.escHtml(thumb)}" class="card-img mix-cover-img" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'">
+            <img src="${ui.escHtml(thumb)}" class="card-img mix-cover-img" loading="lazy" decoding="async" data-cover-fallback>
         </div>
         <div class="playlist-card-copy">
             <div class="card-title">${ui.escHtml(mix.title || 'Mix')}</div>
@@ -1064,7 +1078,7 @@ const TRACK_SOURCE_ICONS = {
 };
 
 export function createTrackRow(item, idx, playlistId = null) {
-  const img = item.thumbnail || '/static/img/default_cover.png';
+  const img = item.thumbnail || '/assets/img/default_cover.png';
   const data = btoa(encodeURIComponent(JSON.stringify(item)));
   const src = item.source || 'local';
   const srcMeta = TRACK_SOURCE_ICONS[src] || TRACK_SOURCE_ICONS.local;
@@ -1100,7 +1114,7 @@ export function createTrackRow(item, idx, playlistId = null) {
             <i data-lucide="bar-chart-2" class="playing-icon"></i>
         </div>
         <div class="track-main">
-            <img src="${ui.escHtml(img)}" class="track-cover-sm" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'">
+            <img src="${ui.escHtml(img)}" class="track-cover-sm" loading="lazy" decoding="async" data-cover-fallback>
             <div class="track-titles">
                 <div class="track-name-sm">
                     ${ui.escHtml(item.title || 'Unknown')}
@@ -1168,7 +1182,7 @@ export function createTrackRow(item, idx, playlistId = null) {
 // surfaces (search, mix, library) use a narrower 3-column layout and
 // would not benefit from the extra columns.
 export function createPlaylistTrackRow(item, idx, playlistId = null) {
-  const img = item.thumbnail || '/static/img/default_cover.png';
+  const img = item.thumbnail || '/assets/img/default_cover.png';
   const data = btoa(encodeURIComponent(JSON.stringify(item)));
   const src = item.source || 'local';
   const isLiked = state.userFavorites.has(item.db_id || item.id);
@@ -1194,7 +1208,7 @@ export function createPlaylistTrackRow(item, idx, playlistId = null) {
             <i data-lucide="bar-chart-2" class="playing-icon"></i>
         </div>
         <div class="track-main">
-            <img src="${ui.escHtml(img)}" class="track-cover-sm" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'">
+            <img src="${ui.escHtml(img)}" class="track-cover-sm" loading="lazy" decoding="async" data-cover-fallback>
             <div class="track-titles">
                 <div class="track-name-sm">
                     ${ui.escHtml(item.title || 'Unknown')}
@@ -1249,7 +1263,7 @@ export function showTrackActionsSheet(encodedData, playlistId) {
   const isLiked = state.userFavorites.has(item.db_id || item.id);
   const canLike = item.is_local && item.db_id;
   const canAddToPlaylist = (item.is_local && item.db_id) || item.fed_instance_id != null;
-  const img = item.thumbnail || '/static/img/default_cover.png';
+  const img = item.thumbnail || '/assets/img/default_cover.png';
   const safeTitle = ui.escJs(item.title || 'Unknown');
   const safeArtist = ui.escJs(item.artist || 'Unknown');
 
@@ -1345,7 +1359,7 @@ export function showTrackActionsSheet(encodedData, playlistId) {
     <div class="tas-sheet">
       <div class="tas-handle-bar"></div>
       <div class="tas-track-info">
-        <img src="${img}" class="tas-cover" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'">
+        <img src="${img}" class="tas-cover" loading="lazy" decoding="async" data-cover-fallback>
         <div class="tas-track-meta">
           <div class="tas-title">${ui.escHtml(item.title || 'Unknown')}</div>
           <div class="tas-artist">${ui.escHtml(item.artist || 'Unknown')}</div>
@@ -1400,7 +1414,7 @@ export function showContextMenu(encodedData, playlistId, x, y) {
   const canAddToPlaylist = (item.is_local && item.db_id) || item.fed_instance_id != null;
   const safeTitle = ui.escJs(item.title || 'Unknown');
   const safeArtist = ui.escJs(item.artist || 'Unknown');
-  const img = item.thumbnail || '/static/img/default_cover.png';
+  const img = item.thumbnail || '/assets/img/default_cover.png';
 
   const actions = [];
 
@@ -1881,13 +1895,12 @@ function _saveDiscoveryDismissed(set) {
 
 function _discoveryCard(item) {
   const data = btoa(encodeURIComponent(JSON.stringify(item)));
-  const cover = ui.escHtml(item.thumbnail || '/static/img/default_cover.png');
+  const cover = ui.escHtml(item.thumbnail || '/assets/img/default_cover.png');
   const title = ui.escHtml(item.title || 'Unknown');
   const artist = ui.escHtml(item.artist || 'Unknown');
   const album = ui.escHtml(item.album || '');
   const src = item.source || 'spotify';
   const srcMeta = TRACK_SOURCE_ICONS[src] || TRACK_SOURCE_ICONS.local;
-  const preview = item.preview || '';
   const key = ui.escHtml(_discoveryKey(item));
   const reason = ui.escHtml(item.reason || item.badge || ui.t('discover.reason_fallback', 'Recommended for you'));
   const category = ui.escHtml(item.category || 'for_you');
@@ -1899,11 +1912,7 @@ function _discoveryCard(item) {
         <div class="discovery-cover-wrap">
             <img src="${cover}" alt="${title}" class="discovery-cover"
                  loading="lazy" decoding="async"
-                 onerror="this.src='/static/img/default_cover.png'">
-            <!-- Play button is always shown — discoveryTogglePreview now
-                 routes through /api/playback/preview which resolves any
-                 source (Spotify/YouTube/Last.fm/MB) to a YouTube preview
-                 stream, so the user can audition every card. -->
+                 data-cover-fallback>
             <button class="discovery-play-btn"
                     onclick="discoveryTogglePreview(this, '${data}')"
                     title="${ui.escHtml(ui.t('player.preview', 'Preview'))}" aria-label="${ui.escHtml(ui.t('player.preview', 'Preview'))} ${title}">
@@ -1931,7 +1940,7 @@ function _discoveryCard(item) {
     </article>`;
 }
 
-let discoveryFilterVersion = 0;
+let discoveryController;
 
 function discoveryFeedHtml(items, category = 'all') {
   return items.length
@@ -1939,45 +1948,44 @@ function discoveryFeedHtml(items, category = 'all') {
     : `<div class="empty-state glass-panel"><i data-lucide="compass" class="empty-icon"></i><p>${category === 'all' ? ui.t('discover.empty', 'No discovery items right now. Explore music in Search to build recommendations, then come back.') : ui.t('discover.empty_category', 'No recommendations in this category right now. Try another category or refresh the feed.')}</p></div>`;
 }
 
-export async function renderDiscovery(container, isCurrent = state.viewGuard()) {
-  discoveryFilterVersion++;
-  const data = await api.fetchDiscoveryFeed(30);
-  if (!isCurrent()) return;
-  const items = data.items || [];
-
-  const dismissed = _loadDiscoveryDismissed();
-  const visible = items.filter((it) => !dismissed.has(_discoveryKey(it)));
-
+export async function renderDiscovery(container) {
   container.innerHTML = `
         <section class="home-overview discovery-theme">
             ${ui.homeTabsBar('discovery')}
             <div class="hero-section">
                 <div class="hero-kicker">${ui.t('discover.hero_kicker', 'New Music Audition')}</div>
                 <h1 class="hero-greeting">${ui.t('discover.title', 'Discover Feed')}</h1>
-                <p class="hero-sub" style="color:var(--text-sub); margin:6px 0 0 0;">${ui.t('discover.count_preview', '{count} tracks · tap a cover to preview', { count: visible.length })}</p>
+                <p class="hero-sub" style="color:var(--text-sub); margin:6px 0 0 0;">${ui.t('common.loading', 'Loading…')}</p>
                 <div class="discovery-filter-chips" role="group" aria-label="${ui.escHtml(ui.t('discover.title', 'Discover Feed'))}">
-                    <button class="chip active" type="button" aria-pressed="true" onclick="discoveryFilterCategory('all', this)">${ui.t('discover.filter_all', 'All')}</button>
-                    <button class="chip" type="button" aria-pressed="false" onclick="discoveryFilterCategory('for_you', this)">${ui.t('discover.filter_for_you', 'For You')}</button>
-                    <button class="chip" type="button" aria-pressed="false" onclick="discoveryFilterCategory('trending', this)">${ui.t('discover.filter_trending', 'Trending')}</button>
-                    <button class="chip" type="button" aria-pressed="false" onclick="discoveryFilterCategory('gems', this)">${ui.t('discover.filter_gems', 'Deep Cuts')}</button>
+                    ${[
+                      ['all', ui.t('discover.filter_all', 'All')],
+                      ['for_you', ui.t('discover.filter_for_you', 'For You')],
+                      ['trending', ui.t('discover.filter_trending', 'Trending')],
+                      ['gems', ui.t('discover.filter_gems', 'Deep Cuts')]
+                    ]
+                      .map(
+                        ([key, label]) =>
+                          `<button class="chip${key === 'all' ? ' active' : ''}" type="button" aria-pressed="${key === 'all'}" onclick="discoveryFilterCategory('${key}', this)">${ui.escHtml(label)}</button>`
+                      )
+                      .join('')}
                 </div>
             </div>
         </section>
         <div class="discovery-shell">
-            <div class="discovery-feed">
-                ${discoveryFeedHtml(visible)}
-            </div>
+            <div class="discovery-feed" aria-busy="true"></div>
         </div>`;
-  ui.refreshIcons(container);
+  revealBrowseTab(container);
+  await discoveryFilterCategory('all', container.querySelector('.discovery-filter-chips .active'));
 }
 
 export async function discoveryFilterCategory(category, btn) {
   const feed = document.querySelector('.discovery-feed');
   if (!feed || !['all', 'for_you', 'trending', 'gems'].includes(category)) return;
-  const ticket = ++discoveryFilterVersion;
+  discoveryController?.abort();
+  const controller = (discoveryController = new AbortController());
   const isCurrent = state.viewGuard();
   const current = () =>
-    isCurrent() && ticket === discoveryFilterVersion && document.querySelector('.discovery-feed') === feed;
+    isCurrent() && controller === discoveryController && document.querySelector('.discovery-feed') === feed;
   const caption = document.querySelector('.discovery-theme .hero-sub');
   document.querySelectorAll('.discovery-filter-chips .chip').forEach((button) => {
     const active = button === btn;
@@ -1989,7 +1997,7 @@ export async function discoveryFilterCategory(category, btn) {
   feed.setAttribute('aria-busy', 'true');
   if (caption) caption.textContent = ui.t('common.loading', 'Loading…');
   try {
-    const data = await api.fetchDiscoveryFeed(30, category);
+    const data = await api.fetchDiscoveryFeed(30, category, controller);
     if (!current()) return;
     const dismissed = _loadDiscoveryDismissed();
     const visible = (data.items || []).filter((item) => !dismissed.has(_discoveryKey(item)));
@@ -2002,10 +2010,13 @@ export async function discoveryFilterCategory(category, btn) {
   } catch (_) {
     if (!current()) return;
     const message = ui.t('discover.load_failed', 'Could not load recommendations. Try again.');
-    feed.innerHTML = `<div class="empty-state" role="alert">${ui.escHtml(message)}</div>`;
-    if (caption) caption.textContent = message;
+    feed.innerHTML = `<div class="empty-state" role="alert"><p>${ui.escHtml(message)}</p>
+      <button type="button" class="btn-secondary" data-retry>${ui.escHtml(ui.t('common.retry', 'Retry'))}</button></div>`;
+    feed.querySelector('[data-retry]')?.addEventListener('click', () => discoveryFilterCategory(category, btn));
+    if (caption) caption.textContent = '';
   } finally {
     if (current()) feed.removeAttribute('aria-busy');
+    if (controller === discoveryController) discoveryController = null;
   }
 }
 
@@ -2013,12 +2024,6 @@ export async function discoveryFilterCategory(category, btn) {
 
 export function discoveryTogglePreview(btn, encodedData) {
   if (!player.allowPrivatePlayback()) return;
-  // The card now passes the full encoded track payload (same shape as
-  // createTrackRow) and we resolve to a playable URL via the existing
-  // /api/playback/preview endpoint — same path the eye-icon uses, so
-  // every card has a working ▶ regardless of source. Spotify previews
-  // were unreliable since their late-2024 API change; YouTube fallback
-  // works for everything.
   let track;
   try {
     track = JSON.parse(decodeURIComponent(atob(encodedData)));
@@ -2027,9 +2032,6 @@ export function discoveryTogglePreview(btn, encodedData) {
   }
   if (!track || (!track.id && !track.title)) return;
 
-  // Build the preview URL the same way playPreview does. We pass both
-  // url and title so the backend can pick the cheapest path (Spotify
-  // embed redirect for spotify ids, YouTube search fallback otherwise).
   const params = new URLSearchParams();
   if (track.id) params.set('url', track.id);
   if (track.title) params.set('title', `${track.artist || ''} ${track.title}`.trim());
@@ -2063,7 +2065,12 @@ export function discoveryTogglePreview(btn, encodedData) {
   audio.src = previewUrl;
   audio.dataset.cardKey = btn.closest('.discovery-card')?.dataset.key || '';
   audio.play().catch((e) => {
-    console.warn('[DISCOVERY] preview play failed', e);
+    if (
+      e.name === 'AbortError' ||
+      !btn.isConnected ||
+      audio.dataset.cardKey !== btn.closest('.discovery-card')?.dataset.key
+    )
+      return;
     ui.showToast('Could not play preview', 'error');
     _discoveryResetAllPlayIcons();
   });
@@ -2094,21 +2101,41 @@ export function discoveryDismiss(btn) {
     dismissed.add(key);
     _saveDiscoveryDismissed(dismissed);
   }
-  card.classList.add('dismissing');
-  setTimeout(() => card.remove(), 220);
+  removeDiscoveryCard(card);
 }
 
-export function discoveryDownload(btn, encodedData, removeAfter = false) {
-  if (typeof window.triggerDownload === 'function') {
-    window.triggerDownload(encodedData);
-  }
-  btn.classList.add('liked');
-  if (removeAfter) {
-    const card = btn.closest('.discovery-card');
-    if (card) {
-      card.classList.add('dismissing');
-      setTimeout(() => card.remove(), 220);
+function removeDiscoveryCard(card) {
+  const audio = window.__discoveryPreviewAudio;
+  if (audio && audio.dataset.cardKey === card.dataset.key) audio.pause();
+  card.classList.add('dismissing');
+  const feed = card.parentElement;
+  setTimeout(() => {
+    card.remove();
+    if (!feed.isConnected || feed.hasAttribute('aria-busy')) return;
+    const count = feed.querySelectorAll('.discovery-card').length;
+    const caption = document.querySelector('.discovery-theme .hero-sub');
+    if (caption)
+      caption.textContent = ui.t('discover.count_preview', '{count} tracks · tap a cover to preview', { count });
+    if (!count) {
+      feed.innerHTML = discoveryFeedHtml([]);
+      ui.refreshIcons(feed);
     }
+  }, 220);
+}
+
+export async function discoveryDownload(btn, encodedData, removeAfter = false) {
+  const card = btn.closest('.discovery-card');
+  if (!card || card.hasAttribute('aria-busy')) return;
+  card.setAttribute('aria-busy', 'true');
+  const actions = card.querySelectorAll('.discovery-action');
+  actions.forEach((action) => (action.disabled = true));
+  try {
+    if (!(await downloads.triggerDownload(encodedData)) || !card.isConnected) return;
+    btn.classList.add('liked');
+    if (removeAfter) removeDiscoveryCard(card);
+  } finally {
+    card.removeAttribute('aria-busy');
+    actions.forEach((action) => (action.disabled = false));
   }
 }
 
@@ -2126,7 +2153,7 @@ export function discoveryDownload(btn, encodedData, removeAfter = false) {
 // missing or the call failed, the section is hidden rather than empty.
 
 function _artistAlbumCard(alb) {
-  const cover = alb.image || '/static/img/default_cover.png';
+  const cover = alb.image || '/assets/img/default_cover.png';
   const year = (alb.release_date || '').slice(0, 4);
   const subtitle = [year, alb.type === 'single' ? 'Single' : 'Album'].filter(Boolean).join(' · ');
 
@@ -2152,7 +2179,7 @@ function _artistAlbumCard(alb) {
     <article class="artist-album-card">
       <button class="artist-album-cover-link" type="button" ${url ? '' : 'disabled'} onclick="previewCollectionImport('${ui.escJs(url)}')" aria-label="Import ${ui.escHtml(alb.name || 'album')}">
         <img src="${cover}" class="artist-album-cover" loading="lazy"
-             onerror="this.src='/static/img/default_cover.png'">
+             data-cover-fallback>
       </button>
       <div class="artist-album-meta">
         <div class="artist-album-title">${ui.escHtml(alb.name || 'Untitled')}</div>
@@ -2163,12 +2190,12 @@ function _artistAlbumCard(alb) {
 }
 
 function _artistSimilarCard(sim) {
-  const cover = sim.image || '/static/img/default_cover.png';
+  const cover = sim.image || '/assets/img/default_cover.png';
   const safe = ui.escJs(sim.name || '');
   return `
     <button class="artist-similar-card" onclick="loadView('artist', '${safe}')">
       <img src="${cover}" class="artist-similar-cover" loading="lazy"
-           onerror="this.src='/static/img/default_cover.png'">
+           data-cover-fallback>
       <div class="artist-similar-name">${ui.escHtml(sim.name || '')}</div>
     </button>`;
 }
@@ -2192,7 +2219,7 @@ export async function renderArtist(container, name, isCurrent = state.viewGuard(
   const heroImg =
     (data.spotify && data.spotify.image) ||
     (data.local_tracks && data.local_tracks[0] && data.local_tracks[0].thumbnail) ||
-    '/static/img/default_cover.png';
+    '/assets/img/default_cover.png';
 
   const tags = (data.info && data.info.tags) || [];
   const listenerCount = data.info && data.info.listeners ? Number(data.info.listeners).toLocaleString() : '';
@@ -2268,7 +2295,7 @@ export async function renderArtist(container, name, isCurrent = state.viewGuard(
               <li>
                 <span class="artist-top-num">${i + 1}</span>
                 <img class="artist-top-cover" src="${cover}" loading="lazy" decoding="async"
-                     onerror="this.src='/static/img/default_cover.png'">
+                     data-cover-fallback>
                 <span class="artist-top-title">${ui.escHtml(t.title || '')}</span>
                 <span class="artist-top-actions">
                   <button onclick="window.startSearchAndDownload && window.startSearchAndDownload('${safeA} ${safeT}')"
@@ -2390,19 +2417,17 @@ export async function startSmartRadio(artist, title) {
 
 // === OFFLINE DOWNLOADS VIEW =================================================
 
+let offlineVersion = 0;
 export async function renderOfflineDownloads(container, activeTab = 'all', isCurrent = state.viewGuard()) {
-  let allTracks = [];
-  let offlinePlaylists = [];
-  let storage = { bytesUsed: 0, trackCount: 0 };
-
-  [allTracks, offlinePlaylists] = await Promise.all([
+  const ticket = ++offlineVersion;
+  const [allTracks, offlinePlaylists] = await Promise.all([
     offlineStore.listOfflineTracks().catch(() => []),
     offlineStore.listOfflinePlaylists().catch(() => [])
   ]);
   if (!isCurrent()) return;
-  storage = await offlineStore.getStorageUsage(allTracks);
+  const storage = await offlineStore.getStorageUsage(allTracks);
 
-  if (!isCurrent()) return;
+  if (!isCurrent() || ticket !== offlineVersion) return;
   const offlineSingles = allTracks.filter((track) => track.is_single);
   let displayTracks = allTracks;
   if (activeTab === 'singles') displayTracks = offlineSingles;
@@ -2438,7 +2463,7 @@ export async function renderOfflineDownloads(container, activeTab = 'all', isCur
           const target = ui.escJs(String(pl.id));
           return `<article class="offline-playlist-card">
           <button type="button" class="offline-playlist-open" onclick="loadView('playlist', '${target}')">
-            <div class="offline-playlist-card-cover">${pl.thumbnail ? `<img src="${ui.escHtml(pl.thumbnail)}" alt="" loading="lazy" onerror="this.src='/static/img/default_cover.png'">` : '<i data-lucide="list-music"></i>'}</div>
+            <div class="offline-playlist-card-cover">${pl.thumbnail ? `<img src="${ui.escHtml(pl.thumbnail)}" alt="" loading="lazy" data-cover-fallback>` : '<i data-lucide="list-music"></i>'}</div>
             <div class="offline-playlist-card-info"><div class="offline-playlist-card-name">${name}</div><div class="offline-playlist-card-sub">${pl.kind === 'album' ? ui.t('library.album', 'Album') : ui.t('library.playlist', 'Playlist')} · ${count} ${ui.t('common.songs', 'songs')}</div></div>
           </button>
           <div class="offline-playlist-card-actions">
@@ -2448,7 +2473,7 @@ export async function renderOfflineDownloads(container, activeTab = 'all', isCur
         </article>`;
         })
         .join('')}</div>`;
-  } else if (activeTab === 'playlists') {
+  } else if (activeTab === 'playlists' && trackCount) {
     playlistsHtml = `<div class="empty-state"><p>${ui.t('offline.no_collections', 'No collections downloaded. Open a playlist or album online and choose Download.')}</p></div>`;
   }
 
@@ -2467,7 +2492,7 @@ export async function renderOfflineDownloads(container, activeTab = 'all', isCur
         <h2 class="offline-section-title"><i data-lucide="music"></i> ${title}</h2>
         <div class="track-list">${listToRender.map((t, i) => createTrackRow({ ...t, is_local: true, is_offline: true, db_id: t.id }, i)).join('')}</div>
       `;
-    } else if (activeTab === 'singles') {
+    } else if (activeTab === 'singles' && (trackCount || offlinePlaylists.length)) {
       tracksHtml = `
         <div class="empty-state glass-panel">
           <i data-lucide="music" class="empty-icon"></i>
@@ -2490,7 +2515,7 @@ export async function renderOfflineDownloads(container, activeTab = 'all', isCur
     <header class="offline-header">
       <div><h1>${ui.t('offline.title', 'Offline Downloads')}</h1><p>${subtitle}</p></div>
       ${
-        trackCount > 0
+        displayTracks.length > 0
           ? `<div class="offline-header-actions">
         <button type="button" class="btn-primary" onclick="playPlaylistInOrder()"><i data-lucide="play" width="20"></i>${ui.t('player.play_all', 'Play All')}</button>
         <button type="button" class="btn-secondary" onclick="playPlaylistShuffle()"><i data-lucide="shuffle" width="20"></i>${ui.t('player.shuffle', 'Shuffle')}</button>
@@ -2547,6 +2572,7 @@ export async function renderOfflineDownloads(container, activeTab = 'all', isCur
     </section>
   `;
   ui.refreshIcons(container);
+  revealBrowseTab(container);
 }
 
 export async function deleteOfflinePlaylistAction(playlistId) {
@@ -2765,7 +2791,7 @@ export async function renderProfile(container, username, isCurrent = state.viewG
       </button>
       <div class="profile-identity">
         <div class="profile-avatar-large" style="width:116px; height:116px; border-radius:50%; overflow:hidden; border:2px solid rgba(255,255,255,0.18); flex-shrink:0; box-shadow:0 8px 24px rgba(0,0,0,0.4);">
-          <img src="${ui.escHtml(avatarUrl)}" alt="${ui.escHtml(username)}" style="width:100%; height:100%; object-fit:cover;" onerror="this.src='/static/img/default_cover.png'">
+          <img src="${ui.escHtml(avatarUrl)}" alt="${ui.escHtml(username)}" style="width:100%; height:100%; object-fit:cover;" data-cover-fallback>
         </div>
         <div class="profile-details">
           <div style="display:flex; align-items:center; gap:10px; margin-bottom:4px;">
@@ -2822,7 +2848,7 @@ export async function renderCommunity(container, isCurrent = state.viewGuard()) 
     return `
       <div class="user-profile-card" onclick="loadView('profile', '${ui.escJs(u.profile_key || u.username)}')">
         <div class="user-profile-card-avatar">
-          <img src="${ui.escHtml(u.avatar_url)}" alt="${ui.escHtml(u.username)}" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'">
+          <img src="${ui.escHtml(u.avatar_url)}" alt="${ui.escHtml(u.username)}" loading="lazy" decoding="async" data-cover-fallback>
         </div>
         <div class="user-profile-card-name">
           <span>${ui.escHtml(u.username)}${u.is_federated ? ` @ ${ui.escHtml(u.fed_instance_name)}` : ''}</span>

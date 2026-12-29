@@ -91,7 +91,7 @@ def refresh_user_smart_playlists(db: Session, user) -> int:
 
 
 @router.post("/api/smart-playlists/preview")
-async def preview_smart_playlist(payload: SmartPreviewRequest, request: Request, db: Session = Depends(get_db)):
+def preview_smart_playlist(payload: SmartPreviewRequest, request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)

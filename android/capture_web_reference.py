@@ -118,7 +118,7 @@ def capture():
             check_sidebar(browser, args.output)
         if args.sidebar_only:
             browser.close()
-            print("Verified centred covers and hidden, working scrolling across four desktop themes and two widths.")
+            print("Verified centred covers and hidden, working scrolling across five desktop themes and two widths.")
             return
         if not args.tokens_only:
             check_collection_titles(browser, args.output)
@@ -199,6 +199,17 @@ def capture():
                 ]:
                     page.evaluate("([v,p])=>loadView(v,p)", [view, param])
                     page.wait_for_timeout(400)
+                    if view in {"discovery", "discover_radios"}:
+                        active_visible = page.evaluate("""() => {
+                            const tab = document.querySelector('.home-tab.active').getBoundingClientRect();
+                            const rail = document.querySelector('.home-tabs').getBoundingClientRect();
+                            return tab.left >= rail.left - 1 && tab.right <= rail.right + 1;
+                        }""")
+                        assert active_visible, (theme, scheme, view)
+                    if view == "discovery":
+                        gap = page.evaluate("""() => document.querySelector('.discovery-feed').getBoundingClientRect().top
+                            - document.querySelector('.discovery-theme .hero-section').getBoundingClientRect().bottom""")
+                        assert 0 <= gap <= 32, (theme, scheme, gap)
                     if view == "profile":
                         covers = page.locator('.profile-collections-list .card-img-container').evaluate_all("items=>items.map(i=>({w:i.getBoundingClientRect().width,h:i.getBoundingClientRect().height}))")
                         assert covers and all(0 < c['w'] <= 56.5 and 0 < c['h'] <= 56.5 for c in covers), (theme, scheme, covers)
@@ -265,7 +276,7 @@ def capture():
     print(
         "Read CSS tokens for every theme in dark/light mode."
         if args.tokens_only
-        else "Captured four themes in dark/light mode against the loopback fixture."
+        else "Captured five themes in dark/light mode against the loopback fixture."
     )
 
 

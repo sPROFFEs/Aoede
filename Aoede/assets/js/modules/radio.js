@@ -123,7 +123,7 @@ export async function loadRadioPlaylists() {
         (pl) => `
             <div class="card" onclick="loadRadioPlaylist('${ui.escJs(pl.page.url)}', '${ui.escJs(pl.title)}')">
                 <div class="card-img-container">
-                    <img src="${pl.image}" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'">
+                    <img src="${pl.image}" loading="lazy" decoding="async" data-cover-fallback>
                 </div>
                 <div class="card-title">${ui.escHtml(pl.title)}</div>
                 <div class="card-subtitle">${pl.count} radios</div>
@@ -273,7 +273,7 @@ export async function playRadioStream(id, name) {
   const track = {
     title: name,
     artist: 'Live Radio',
-    thumbnail: '/static/img/default_cover.png',
+    thumbnail: '/assets/img/default_cover.png',
     is_radio: true,
     stream_url: `/api/proxy/radio?url=${encodeURIComponent(streamUrl)}`
   };
@@ -324,7 +324,7 @@ export async function playSavedRadio(encodedUrl, name, radioId = '') {
   const track = {
     title: name,
     artist: 'Saved Radio',
-    thumbnail: '/static/img/default_cover.png',
+    thumbnail: '/assets/img/default_cover.png',
     is_radio: true,
     stream_url: `/api/proxy/radio?url=${encodedUrl}`
   };

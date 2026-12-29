@@ -1,30 +1,23 @@
-import subprocess
+import hashlib
 import time
+from pathlib import Path
 
 from fastapi.templating import Jinja2Templates
 
 
-def _compute_static_version() -> str:
-    """Return a short git hash, or epoch seconds as fallback.
-    Called once at process start — result is stable for the life of the process
-    so all CSS/JS links share the same cache-busting token and the browser can
-    actually cache the assets between page loads.
-    """
+def _compute_static_version(assets: Path) -> str:
+    """One cache key per asset set, including containers without a Git checkout."""
+    digest = hashlib.sha256()
     try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.strip()
-    except Exception:
-        pass
-    return str(int(time.time()))
+        # Metadata only: avoid reading large wallpaper and audio files at startup.
+        for path in sorted(assets.rglob("*")):
+            if path.is_file():
+                stat = path.stat()
+                digest.update(f"{path.relative_to(assets)}:{stat.st_size}:{stat.st_mtime_ns}\n".encode())
+        return digest.hexdigest()[:16]
+    except OSError:
+        return str(time.time_ns())
 
-
-from pathlib import Path
 
 # Instancia compartida de plantillas
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -73,7 +66,11 @@ class AccountTemplates(Jinja2Templates):
 templates = AccountTemplates(directory=str(TEMPLATES_DIR), context_processors=[appearance_context])
 # Expose static asset version as a Jinja2 global so every template can use
 # {{ static_v }} without any Python-side boilerplate.
-templates.env.globals["static_v"] = _compute_static_version()
+templates.env.globals["static_v"] = _compute_static_version(
+    TEMPLATES_DIR.parent / "assets"
+    if (TEMPLATES_DIR.parent / "assets").is_dir()
+    else TEMPLATES_DIR.parent.parent / "assets"
+)
 templates.env.globals["_"] = lambda key: i18n.get_text(key)
 templates.env.globals["current_lang"] = lambda: "en"
 # The SPA uses the same request language and English fallback as server-rendered text.

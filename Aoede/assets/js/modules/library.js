@@ -46,12 +46,12 @@ function playlistCard(pl) {
         : pl.source_playlist_id || pl.source_instance_id
           ? 'refresh-cw'
           : 'list-music';
-  const thumb = pl.thumbnail || '/static/img/default_cover.png';
+  const thumb = pl.thumbnail || '/assets/img/default_cover.png';
   const hasThumb = pl.thumbnail && !pl.thumbnail.includes('default');
   return `
     <button type="button" class="library-card${pl.is_liked ? ' library-liked' : ''}" onclick="${pl.is_liked ? "loadView('favorites')" : `loadView('playlist', '${ui.escJs(String(pl.id))}')`}">
       <div class="library-card-cover">
-        ${hasThumb ? `<img src="${ui.escHtml(thumb)}" alt="" loading="lazy" onerror="this.src='/static/img/default_cover.png'">` : `<i data-lucide="${icon}"></i>`}
+        ${hasThumb ? `<img src="${ui.escHtml(thumb)}" alt="" loading="lazy" data-cover-fallback>` : `<i data-lucide="${icon}"></i>`}
       </div>
       <div class="library-card-name" title="${ui.escHtml(pl.name || 'Playlist')}">${ui.escHtml(pl.name || 'Playlist')}</div>
       <div class="library-card-sub">${type} · ${ui.escHtml(pl.owner_username || window.USER_DATA?.username || '')}${pl.is_federated ? ` @ ${ui.escHtml(pl.fed_instance_name)}` : ''} · ${tracks} ${ui.t(tracks === 1 ? 'common.song' : 'common.songs', tracks === 1 ? 'song' : 'songs')}</div>

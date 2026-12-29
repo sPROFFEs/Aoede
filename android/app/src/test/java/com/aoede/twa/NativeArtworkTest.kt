@@ -21,6 +21,15 @@ class NativeArtworkTest {
     private val app
         get() = RuntimeEnvironment.getApplication() as AoedeApp
 
+    @Test
+    fun diskKeysStayCompatibleWithExistingDownloads() {
+        for (key in listOf("", "scope:🎧/Björk", "https://example.test/api/cover/42")) {
+            val previous = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+            assertEquals(previous, NativeApi.digest(key))
+        }
+    }
+
     private fun session(scope: String) {
         NativeApi::class
             .java

@@ -108,3 +108,10 @@ def test_stopped_root_navidrome_is_replaced_using_the_same_data(monkeypatch):
     assert opts["user"] == "1000:1000"
     assert opts["volumes"][path] == {"bind": "/data", "mode": "rw"}
     assert opts["cap_drop"] == ["ALL"]
+
+
+def test_database_failure_does_not_replace_offline_favorites_with_empty_list(monkeypatch):
+    monkeypatch.setattr(favorites, "get_current_user_safe", lambda *_: SimpleNamespace(id=1))
+    db = MagicMock()
+    db.query.side_effect = RuntimeError("unavailable")
+    assert favorites.list_favorites(None, db).status_code == 503

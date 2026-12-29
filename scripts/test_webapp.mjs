@@ -56,8 +56,18 @@ const redirected = (path = '/login') => {
   Object.defineProperty(response, 'url', { value: `https://aoede.test${path}` });
   return response;
 };
-fetcher = async (url) => url === '/portal' ? redirected() : new Response('asset');
+let activeRequests = 0, peakRequests = 0;
+fetcher = async (url) => {
+  peakRequests = Math.max(peakRequests, ++activeRequests);
+  await new Promise(setImmediate);
+  activeRequests--;
+  if (url === '/assets/favicon.ico') throw Error('unavailable');
+  return url === '/portal' ? redirected() : new Response('asset');
+};
 await event('install');
+assert.ok(peakRequests > 1 && peakRequests <= 6);
+assert.ok(await caches.match('/assets/js/devices.js'));
+assert.equal(await caches.match('/assets/icon.png'), undefined);
 assert.equal(await caches.match('/portal'), undefined); // Pre-login precaching cannot become an offline login shell.
 assert.ok(await caches.match('/assets/js/modules/about.js')); // The About dialog also opens offline before its first use.
 const current = [...stores.keys()][0];
@@ -163,6 +173,7 @@ let homeWrapped = { year: 2026, enabled: true, visible: true };
 let pendingRooms = null;
 let pendingDiscovery, pendingArtist, pendingProfile;
 const discoveryCalls = [];
+let queueDiscovery;
 let navigationRevision = 0;
 let sidebarCloses = 0;
 let fetchView = async () => ({ redirected: true, url: 'https://aoede.test/login' });
@@ -207,6 +218,7 @@ const module = new vm.SourceTextModule(await readFile(new URL('../Aoede/assets/j
 await module.link(name => {
   const values = name === './state.js' ? { API: '/api', isSidebarOpen: true, toggleSidebar() { sidebarCloses++; }, setCurrentViewName() { navigationRevision++; }, viewGuard() { const revision = navigationRevision; return () => revision === navigationRevision; }, setCurrentViewParam() {}, setCurrentViewList() {}, recentPlaylists: [], recentMixes: [], recentRadios: [], setUserFavorites(value) { favoriteIds = Array.from(value); }, setUserPlaylists(value) { userCollections = value; } }
     : name === './ui.js' ? { initSettingsTabs() { settingsMounts++; }, escHtml: String, t: (_, fallback) => fallback, getGreeting: () => 'Hello', homeTabsBar: () => '', refreshIcons() {} }
+    : name === './downloads.js' ? { triggerDownload: () => queueDiscovery() }
     : name === './api.js' ? { fetchRecommendations: (...args) => fetchRecommendations(...args), fetchMixes: async () => [], fetchWrapped: async (year, options) => { homeCalls.push(options); return homeWrapped; }, fetchDiscoveryFeed: (...args) => { discoveryCalls.push(args); return pendingDiscovery; }, fetchArtist: () => pendingArtist, fetchUserProfile: () => pendingProfile }
     : name === './party.js' ? { fetchRooms: () => pendingRooms || Promise.resolve([]), renderHomeShelf: () => '<section>Parties</section>' }
     : name === './offline_store.js' ? { saveLibrarySnapshot(key, value) { if (key === 'home_feed') savedHome = value; else snapshots.set(key, value); }, getLibrarySnapshot: async (key) => key === 'home_feed' ? savedHome ?? ({ wrapped: { year: 2025 } }) : snapshots.get(key) }
@@ -349,6 +361,8 @@ fetchView = async () => ({ ok: true, text: async () => '<html>Old server page wi
 await module.namespace.loadView('help');
 assert.equal(container.innerHTML, 'Help content'); // Imported HTML must not load any scripts from the old server's head.
 
+document.querySelector = () => container;
+document.querySelectorAll = () => [];
 for (const view of ['discovery', 'artist', 'profile']) {
   let finish;
   const response = new Promise(resolve => { finish = resolve; });
@@ -357,6 +371,7 @@ for (const view of ['discovery', 'artist', 'profile']) {
   if (view === 'profile') pendingProfile = response;
   const pendingView = module.namespace.loadView(view, 'Test');
   await module.namespace.loadView('help');
+  if (view === 'discovery') assert.ok(discoveryCalls.at(-1)[2].signal.aborted);
   const latestHtml = container.innerHTML;
   finish(null); // Even an empty/error response must not replace the next destination.
   await pendingView;
@@ -385,10 +400,12 @@ context.btoa = value => Buffer.from(value).toString('base64');
 let finishTrending;
 pendingDiscovery = new Promise(resolve => { finishTrending = resolve; });
 const oldTrending = module.namespace.discoveryFilterCategory('trending', chips[1]);
-assert.deepEqual(discoveryCalls.at(-1), [30, 'trending']);
+assert.deepEqual(discoveryCalls.at(-1).slice(0, 2), [30, 'trending']);
+const trendingSignal = discoveryCalls.at(-1)[2].signal;
 assert.equal(feed.attributes.get('aria-busy'), 'true');
 pendingDiscovery = Promise.resolve({ items: [] });
 await module.namespace.discoveryFilterCategory('gems', chips[2]);
+assert.ok(trendingSignal.aborted);
 assert.match(feed.innerHTML, /No recommendations in this category/);
 assert.equal(chips[2].attributes.get('aria-pressed'), 'true');
 assert.equal(chips[1].attributes.get('aria-pressed'), 'false');
@@ -400,10 +417,32 @@ pendingDiscovery = Promise.resolve({ items: [{ title: 'Current hit', reason: 'Ta
 await module.namespace.discoveryFilterCategory('trending', chips[1]);
 assert.match(feed.innerHTML, /Current hit/);
 assert.match(feed.innerHTML, /Taste match/);
+let retryDiscovery;
+retryButton.addEventListener = (_, handler) => { retryDiscovery = handler; };
 pendingDiscovery = Promise.reject(Error('Unavailable'));
 await module.namespace.discoveryFilterCategory('gems', chips[2]);
 assert.match(feed.innerHTML, /role="alert"/);
 assert.equal(feed.attributes.has('aria-busy'), false);
+pendingDiscovery = Promise.resolve({ items: [{title:'Retried'}] });
+await retryDiscovery();
+assert.match(feed.innerHTML, /Retried/);
+assert.equal(discoveryCalls.at(-1)[1], 'gems');
+const card = { ...chips[0], hasAttribute(name) { return this.attributes.has(name); },
+  removeAttribute(name) { this.attributes.delete(name); }, querySelectorAll: () => [save], isConnected: true };
+let saves = 0, finishSave, liked = false;
+const save = { closest: () => card, classList: { add() { liked = true; } } };
+queueDiscovery = () => { saves++; return new Promise(resolve => { finishSave = resolve; }); };
+const saving = module.namespace.discoveryDownload(save, 'track', true);
+assert.equal(save.disabled, true);
+await module.namespace.discoveryDownload(save, 'track', true);
+assert.equal(saves, 1);
+finishSave(false);
+await saving;
+assert.equal(liked, false);
+assert.equal(save.disabled, false);
+queueDiscovery = async () => true;
+await module.namespace.discoveryDownload(save, 'track');
+assert.equal(liked, true);
 console.log('PASS: Discovery fetches each category, preserves explanations, reports errors and ignores stale replies.');
 
 let syncFetches = 0, finishSync;

@@ -736,6 +736,14 @@ class NativeUi(val activity: MainActivity, val app: AoedeApp) {
             hit.addView(text, FrameLayout.LayoutParams(-2, dp(36), Gravity.CENTER_VERTICAL))
             strip.addView(hit, LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(8) })
             design.press(hit, reducedMotion())
+            if (selected) {
+                scroller.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+                    val width = right - left
+                    if (width > 0 && width != oldRight - oldLeft) {
+                        scroller.scrollTo((hit.left + hit.right - width) / 2, 0)
+                    }
+                }
+            }
         }
         return strip
     }

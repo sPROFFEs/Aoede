@@ -8,7 +8,7 @@
  *  - Cleans up stale shell caches on version upgrades.
  */
 
-const CACHE = 'aoede-shell-v38';
+const CACHE = 'aoede-shell-v39';
 const VICE_VIDEO = '/assets/video/vice-sunset.mp4';
 const REVALIDATE_AFTER_MS = 24 * 60 * 60 * 1000; // 24h
 const EVICT_AFTER_MS = 7 * 24 * 60 * 60 * 1000; // 7d
@@ -26,7 +26,6 @@ const PRECACHE_ASSETS = [
   '/assets/js/modules/appearance.js',
   '/portal',
   '/assets/site.webmanifest',
-  '/assets/icon.png',
   '/assets/favicon.ico',
   '/assets/favicon-16x16.png',
   '/assets/favicon-32x32.png',
@@ -59,6 +58,7 @@ const PRECACHE_ASSETS = [
   '/assets/css/admin_system.css',
   '/assets/css/admin_downloads.css',
   '/assets/js/main.js',
+  '/assets/js/devices.js',
   '/assets/js/modules/about.js',
   '/assets/js/modules/client_updates.js',
   '/assets/js/modules/admin.js',
@@ -121,15 +121,20 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((cache) => {
-        // Precache all assets safely without failing entire installation if a single asset 404s
-        return Promise.allSettled(
-          PRECACHE_ASSETS.map((url) =>
-            fetch(url, { credentials: 'same-origin' }).then((res) => {
-              if (res.ok && !res.redirected) return cache.put(url, res);
-            })
-          )
-        );
+      .then(async (cache) => {
+        // Bound concurrent requests on first launch, especially over a tunnel.
+        const queue = PRECACHE_ASSETS.values();
+        async function populate() {
+          for (const url of queue) {
+            try {
+              const res = await fetch(url, { credentials: 'same-origin' });
+              if (res.ok && !res.redirected && res.status !== 206) await cache.put(url, res);
+            } catch {
+              // An unavailable optional asset must not prevent offline launch.
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: 6 }, populate));
       })
       .then(() => self.skipWaiting())
   );
@@ -256,7 +261,7 @@ self.addEventListener('fetch', (event) => {
             event.waitUntil(
               fetch(request)
                 .then((res) => {
-                  if (res.ok) return caches.open(CACHE).then((c) => c.put(request, res));
+                  if (res.ok && !res.redirected && res.status !== 206) return caches.open(CACHE).then((c) => c.put(request, res));
                 })
                 .catch(() => {})
             );
@@ -267,7 +272,7 @@ self.addEventListener('fetch', (event) => {
         // Not cached yet: fetch, cache, and return
         return fetch(request)
           .then((res) => {
-            if (res.ok && res.status !== 206) {
+            if (res.ok && !res.redirected && res.status !== 206) {
               const cacheResponse = res.clone();
               event.waitUntil(
                 caches.open(CACHE).then((cache) => cache.put(request, cacheResponse)).catch(() => {})

@@ -148,6 +148,15 @@ class NativeAppearanceCaptureTest {
                 if (view is ViewGroup) for (i in 0 until view.childCount) check(view.getChildAt(i))
             }
             check(root)
+            if (name.endsWith("-discovery") || name.endsWith("-radios")) {
+                val label = if (name.endsWith("-discovery")) "Discover" else "Radios"
+                val tabs = arrayListOf<View>()
+                ui.content.findViewsWithText(tabs, label, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                val active = tabs.first { it.isSelected && it.contentDescription == label }
+                val bounds = android.graphics.Rect()
+                assertTrue("$name: active tab hidden", active.getGlobalVisibleRect(bounds))
+                assertEquals("$name: active tab clipped", active.width, bounds.width())
+            }
             val bitmap = Bitmap.createBitmap(400, 850, Bitmap.Config.ARGB_8888)
             root.draw(Canvas(bitmap))
             root.findViewWithTag<NativePlayerView>("native-fullscreen-player")?.let { player ->

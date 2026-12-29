@@ -210,14 +210,16 @@ def test_android_compiler_bundles_canonical_modules_themes_translations_and_no_s
                 self.text.append(data)
 
     assert (bundle / "assets/js/main.js").read_bytes() == (ROOT / "Aoede/assets/js/main.js").read_bytes()
-    for theme in ("theme_glass.css", "theme_vitrine.css", "theme_vice.css", "style.css"):
+    assert "assets/vendor/fontawesome/css/all.min.css" in manifest["files"]
+    assert "/assets/vendor/fontawesome/css/all.min.css" in (ROOT / "Aoede/concierge/templates/help.html").read_text()
+    for theme in ("theme_glass.css", "theme_vitrine.css", "theme_vice.css", "theme_cyberpunk.css", "style.css"):
         assert f"assets/css/{theme}" in manifest["files"]
     for lang in ("en", "es", "de"):
         for role in ("user", "admin", "login"):
             html = (bundle / f"{lang}-{role}.html").read_text()
             assert f'lang="{lang}"' in html and 'data-client="android"' in html
             assert "https://fonts.googleapis.com" not in html and "https://unpkg.com" not in html
-            assert "/assets/vendor/fontawesome/css/all.min.css" in html
+            assert "/assets/vendor/fontawesome/css/all.min.css" not in html
             assert "/_aoede/runtime.js" in html
         catalogue = json.loads((ROOT / f"Aoede/concierge/locales/{lang}.json").read_text())
         login = (bundle / f"{lang}-login.html").read_text()

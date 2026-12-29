@@ -200,10 +200,17 @@ class NativeApi(internal val app: AoedeApp) {
     companion object {
         fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
-        fun digest(value: String): String =
-            MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") {
-                "%02x".format(it)
+        fun digest(value: String): String {
+            val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+            val hex = "0123456789abcdef"
+            return buildString(bytes.size * 2) {
+                for (byte in bytes) {
+                    val n = byte.toInt() and 255
+                    append(hex[n ushr 4])
+                    append(hex[n and 15])
+                }
             }
+        }
 
         internal fun originHeader(origin: ServerOrigin): String {
             val host =

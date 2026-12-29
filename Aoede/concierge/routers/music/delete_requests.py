@@ -65,7 +65,7 @@ async def create_track_delete_request(
 
 
 @router.get("/api/tracks/delete-requests/mine")
-async def list_my_track_delete_requests(request: Request, db: Session = Depends(get_db)):
+def list_my_track_delete_requests(request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -96,43 +96,33 @@ async def list_my_track_delete_requests(request: Request, db: Session = Depends(
     return JSONResponse({"items": payload})
 
 
+def _unseen_responses(db, user_id):
+    return db.query(database.TrackDeleteRequest).filter(
+        database.TrackDeleteRequest.user_id == user_id,
+        database.TrackDeleteRequest.status.in_(["approved", "rejected"]),
+        database.TrackDeleteRequest.user_seen_at.is_(None),
+    )
+
+
 @router.post("/api/tracks/delete-requests/ack")
-async def acknowledge_my_track_delete_responses(request: Request, db: Session = Depends(get_db)):
+def acknowledge_my_track_delete_responses(request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
     from datetime import datetime, timezone
 
-    now = datetime.now(timezone.utc)
-    rows = (
-        db.query(database.TrackDeleteRequest)
-        .filter(
-            database.TrackDeleteRequest.user_id == user.id,
-            database.TrackDeleteRequest.status.in_(["approved", "rejected"]),
-            database.TrackDeleteRequest.user_seen_at.is_(None),
-        )
-        .all()
+    updated = _unseen_responses(db, user.id).update(
+        {database.TrackDeleteRequest.user_seen_at: datetime.now(timezone.utc)}, synchronize_session=False
     )
-    for row in rows:
-        row.user_seen_at = now
     db.commit()
-    return JSONResponse({"ok": True, "updated": len(rows)})
+    return JSONResponse({"ok": True, "updated": updated})
 
 
 @router.get("/api/tracks/delete-requests/unseen-count")
-async def my_track_delete_responses_unseen_count(request: Request, db: Session = Depends(get_db)):
+def my_track_delete_responses_unseen_count(request: Request, db: Session = Depends(get_db)):
     user = get_current_user_safe(db, request)
     if not user:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
-    unseen = (
-        db.query(database.TrackDeleteRequest)
-        .filter(
-            database.TrackDeleteRequest.user_id == user.id,
-            database.TrackDeleteRequest.status.in_(["approved", "rejected"]),
-            database.TrackDeleteRequest.user_seen_at.is_(None),
-        )
-        .count()
-    )
-    return JSONResponse({"unseen_count": int(unseen)})
+    return JSONResponse({"unseen_count": _unseen_responses(db, user.id).count()})

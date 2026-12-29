@@ -146,7 +146,7 @@ export function renderQueue() {
             (t, i) => `
             <div class="queue-item" draggable="true" data-qi="${i}">
                 <span class="queue-drag-handle" title="Drag to reorder">${_gripSvg}</span>
-                <img src="${ui.escHtml(t.thumbnail || '/static/img/default_cover.png')}" class="queue-img" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'">
+                <img src="${ui.escHtml(t.thumbnail || '/assets/img/default_cover.png')}" class="queue-img" loading="lazy" decoding="async" data-cover-fallback>
                 <div class="queue-info">
                     <div class="queue-title">${ui.escHtml(t.title || 'Unknown')}</div>
                     <div class="queue-artist">${ui.escHtml(t.artist || 'Unknown')}${i === 0 ? ' · Next' : ''}</div>

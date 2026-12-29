@@ -77,7 +77,7 @@ function collaboratorSuggestions(users, playlistId) {
       (
         user
       ) => `<button type="button" class="collaborator-suggestion" onclick="selectCollabUser('${ui.escJs(user.profile_key || user.username)}', '${ui.escJs(String(playlistId))}')">
-    <img src="${ui.escHtml(user.avatar_url || '/static/img/default_cover.png')}" alt="" onerror="this.src='/static/img/default_cover.png'">
+    <img src="${ui.escHtml(user.avatar_url || '/assets/img/default_cover.png')}" alt="" data-cover-fallback>
     <span><strong>${ui.escHtml(user.username)}</strong>${user.is_federated ? ` @ ${ui.escHtml(user.fed_instance_name)}` : ''}</span>
     <small>${ui.t('common.select', 'Select')}</small></button>`
     )
@@ -285,7 +285,7 @@ export async function renderPlaylist(container, playlistId, isCurrent = state.vi
   );
   state.setCurrentViewList(tracks);
 
-  const thumb = data.thumbnail || '/static/img/default_cover.png';
+  const thumb = data.thumbnail || '/assets/img/default_cover.png';
   const hasThumb = data.thumbnail && !data.thumbnail.includes('default');
   const trackCount = data.tracks?.length || 0;
   const isPublic = Boolean(data.is_public);
@@ -413,7 +413,7 @@ export async function renderPlaylist(container, playlistId, isCurrent = state.vi
         ${data.import_pending || data.import_failed ? `<p class="modal-subtitle" role="status">${Number(data.import_pending || 0)} songs still downloading · ${Number(data.import_failed || 0)} failed. <button class="btn-secondary" onclick="openDownloadsModal(${Number(playlistId)})">View downloads / retry</button></p>` : ''}
         <div class="playlist-header-section">
             <div class="playlist-cover-large">
-                ${hasThumb ? `<img src="${ui.escHtml(thumb)}" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'">` : `<i data-lucide="list-music"></i>`}
+                ${hasThumb ? `<img src="${ui.escHtml(thumb)}" loading="lazy" decoding="async" data-cover-fallback>` : `<i data-lucide="list-music"></i>`}
             </div>
             <div class="playlist-info">
                 <p class="playlist-type">${data.kind === 'album' ? 'Album' : isSmart ? 'Smart playlist' : data.is_collaborative ? 'Collaborative playlist' : 'Playlist'}</p>
@@ -862,7 +862,7 @@ export async function showAddToPlaylistModal(trackId, anchorEl = null) {
 function _renderAddToPlaylistModal(trackId, editablePlaylists) {
   const renderItem = (p) => {
     const isMember = _atpAlreadyIn.has(p.id);
-    const thumb = p.thumbnail || '/static/img/default_cover.png';
+    const thumb = p.thumbnail || '/assets/img/default_cover.png';
     const trackCount = p.track_count || 0;
     const trailing = isMember
       ? `<i data-lucide="check-circle-2" class="modal-playlist-check-icon" title="Already in this playlist"></i>`
@@ -877,7 +877,7 @@ function _renderAddToPlaylistModal(trackId, editablePlaylists) {
     return `
         <div class="modal-playlist-item ${stateClass}" ${clickAttr} data-name="${safeName}">
             <div class="modal-playlist-thumb">
-                <img src="${thumb}" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'" alt="">
+                <img src="${thumb}" loading="lazy" decoding="async" data-cover-fallback alt="">
             </div>
             <div class="modal-playlist-info">
                 <span class="modal-playlist-name">${ui.escHtml(p.name)}</span>
@@ -1011,7 +1011,7 @@ function _renderAddToPlaylistFlyout(trackId, editablePlaylists, anchorRect) {
 
 function _renderAtpItem(p) {
   const isMember = _atpAlreadyIn.has(p.id);
-  const thumb = p.thumbnail || '/static/img/default_cover.png';
+  const thumb = p.thumbnail || '/assets/img/default_cover.png';
   const trackCount = p.track_count || 0;
   const safeName = ui.escHtml(p.name).replace(/"/g, '&quot;');
   const trailing = isMember
@@ -1024,7 +1024,7 @@ function _renderAtpItem(p) {
   return `
     <div class="atp-item ${stateClass}" ${clickAttr} data-name="${safeName}">
       <div class="atp-item-thumb">
-        <img src="${thumb}" loading="lazy" decoding="async" onerror="this.src='/static/img/default_cover.png'" alt="">
+        <img src="${thumb}" loading="lazy" decoding="async" data-cover-fallback alt="">
       </div>
       <div class="atp-item-info">
         <span class="atp-item-name">${ui.escHtml(p.name)}</span>
@@ -1224,7 +1224,7 @@ export function showCreatePlaylistModal(trackIdToAdd = null, existingName = '') 
                           .map(
                             (t) => `
                             <div style="display:flex; align-items:center; gap:8px; padding:4px 6px; background:rgba(255,255,255,0.03); border-radius:6px; font-size:0.82rem;">
-                                <img src="${t.thumbnail || '/static/img/default_cover.png'}" style="width:24px; height:24px; border-radius:4px; object-fit:cover;" onerror="this.src='/static/img/default_cover.png'">
+                                <img src="${t.thumbnail || '/assets/img/default_cover.png'}" style="width:24px; height:24px; border-radius:4px; object-fit:cover;" data-cover-fallback>
                                 <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
                                     <strong>${ui.escHtml(t.title || 'Unknown')}</strong>
                                     <span style="color:var(--text-sub);"> · ${ui.escHtml(t.artist || 'Unknown')}</span>
@@ -1352,11 +1352,11 @@ window.loadSourceCollectionTracks = async function (sourceVal) {
     .map((t) => {
       const id = t.db_id || t.id;
       const isChecked = existingIds.has(String(id)) || existingIds.size === 0;
-      const img = t.thumbnail || '/static/img/default_cover.png';
+      const img = t.thumbnail || '/assets/img/default_cover.png';
       return `
       <label style="display:flex; align-items:center; gap:10px; padding:8px; border-radius:6px; cursor:pointer; background:rgba(255,255,255,0.04); font-size:0.88rem; transition:background 0.15s;">
           <input type="checkbox" class="import-track-checkbox" value="${id}" ${isChecked ? 'checked' : ''} style="accent-color:var(--primary); width:16px; height:16px; cursor:pointer;">
-          <img src="${ui.escHtml(img)}" style="width:34px; height:34px; border-radius:4px; object-fit:cover;" onerror="this.src='/static/img/default_cover.png'">
+          <img src="${ui.escHtml(img)}" style="width:34px; height:34px; border-radius:4px; object-fit:cover;" data-cover-fallback>
           <div style="flex:1; min-width:0;">
               <div style="font-weight:600; color:var(--text-main); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${ui.escHtml(t.title || 'Unknown')}</div>
               <div style="color:var(--text-sub); font-size:0.78rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${ui.escHtml(t.artist || 'Unknown')} · ${ui.escHtml(t.album || '')}</div>

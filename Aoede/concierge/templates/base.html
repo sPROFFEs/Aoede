@@ -5,7 +5,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>{{ _('app.title') }} - {% block title %}Home{% endblock %}</title>
-    <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css?v={{ static_v }}">
     <link rel="stylesheet" href="/assets/css/style.css?v={{ static_v }}">
     <link rel="stylesheet" href="/assets/css/ui_tokens.css?v={{ static_v }}">
     <link rel="stylesheet" href="/assets/css/ui_sidebar.css?v={{ static_v }}">
@@ -321,7 +320,7 @@
 
         <footer class="player-footer player-hidden">
             <div class="player-left">
-                <img id="player-cover" src="/static/img/default_cover.png" alt="Cover" tabindex="0" role="button" aria-label="{{ _('player.open_player') }}"
+                <img id="player-cover" src="/assets/img/default_cover.png" alt="Cover" tabindex="0" role="button" aria-label="{{ _('player.open_player') }}"
                     data-fullscreen-player-trigger style="cursor: pointer;">
                 <div class="track-info" data-fullscreen-player-trigger>
                     <div id="player-title" class="track-title">{{ _('player.not_playing') if _ else 'Not Playing' }}</div>
@@ -395,7 +394,7 @@
                 </header>
                 <div class="fs-detail-stage" id="fs-details"></div>
                 <div class="fs-stage" id="fs-stage">
-                    <img id="fs-cover" class="fs-cover" src="/static/img/default_cover.png" alt="Cover">
+                    <img id="fs-cover" class="fs-cover" src="/assets/img/default_cover.png" alt="Cover">
                 </div>
                 <div class="fs-playback">
                     <div class="fs-info" id="fs-info">
@@ -535,6 +534,13 @@
     <div id="youtube-player-hidden" style="position:absolute; top:-9999px; left:-9999px;"></div>
 
     <script>
+        document.addEventListener('error', (event) => {
+            const img = event.target;
+            if (!img.matches?.('img[data-cover-fallback]')) return;
+            img.removeAttribute('data-cover-fallback');
+            img.closest('.cover-loading')?.classList.remove('cover-loading');
+            if (img.getAttribute('src') !== '/assets/img/default_cover.png') img.src = '/assets/img/default_cover.png';
+        }, true);
         window.USER_DATA = {
             username: {{ username|tojson }},
             is_admin: {{ 'true' if is_admin else 'false' }},

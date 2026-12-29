@@ -32,8 +32,9 @@ class NativeArtwork(private val api: NativeApi) {
         val maxDiskSize = 60L * 1024 * 1024
         if (totalSize > maxDiskSize) {
             files
-                .sortedBy { it.lastModified() }
-                .forEach { file ->
+                .map { it to it.lastModified() }
+                .sortedBy { it.second }
+                .forEach { (file, _) ->
                     if (totalSize > maxDiskSize * 0.75) {
                         val len = file.length()
                         if (file.delete()) totalSize -= len
@@ -99,17 +100,12 @@ class NativeArtwork(private val api: NativeApi) {
         waiting.add(Request(current, done))
         pending[key] = waiting
         val ticket = epoch
-        // Bind the file to the requesting account, before work enters the image queue.
-        val file =
-            if (path.startsWith("data:image/")) null
-            else
-                File(
-                    diskCacheDir,
-                    NativeApi.digest("${api.origin?.rule}:${api.scope}:$path") + ".bin",
-                )
+        // Capture the account before queuing. Hashing and directory creation belong on the worker.
+        val diskKey = if (path.startsWith("data:image/")) null else "${api.origin?.rule}:${api.scope}:$path"
         api.image(
             {
                 if (ticket != epoch || waiting.none { it.current() }) return@image null
+                val file = diskKey?.let { File(diskCacheDir, NativeApi.digest(it) + ".bin") }
                 if (file != null) {
                     val stored =
                         synchronized(diskLock) {
